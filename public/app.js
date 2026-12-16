@@ -1,0 +1,455 @@
+const $ = (s, el = document) => el.querySelector(s);
+const h = (tag, props = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k in el && k !== 'list') el[k] = v; else el.setAttribute(k, v);
+  }
+  el.append(...kids.filter((k) => k != null));
+  return el;
+};
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 환경 */ } } };
+const ALL = ['모두', '전체', '다같이', 'all'];
+
+let S = null; // 서버 상태 {bots, rooms, catalog}
+let roomId = null;
+let msgs = new Map();
+let nodes = new Map();
+let unread = {};
+let events = null;
+
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch('/api' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  } catch { throw new Error('서버에 연결할 수 없어요. 인터넷을 확인해 주세요.'); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== '/login') { showLogin(); }
+  if (!r.ok) throw new Error(j.error || '문제가 생겼어요.');
+  return j;
+}
+let toastT;
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2600); }
+const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch { toast('복사하지 못했어요. 길게 눌러 직접 복사해 주세요.'); }
+}
+
+/* ---------- 글 표시 ---------- */
+const escHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+function inline(src) {
+  const keep = [];
+  const hold = (x) => `\u0000${keep.push(x) - 1}\u0000`;
+  let s = src.replaceAll('\u0000', '').replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${escHtml(c)}</code>`));
+  const link = (u, t) => hold(`<a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${escHtml(t)}</a>`);
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, t, u) => link(u, t.replace(/\*\*/g, '')));
+  s = s.replace(/https?:\/\/[^\s<>()\u0000]+[^\s<>()\u0000.,!?'"]/g, (u) => link(u, u));
+  s = escHtml(s).replace(/\*\*(\S(?:.*?\S)?)\*\*/g, '<strong>$1</strong>').replace(/(?<![\w*])\*(\S(?:[^*]*?\S)?)\*(?![\w*])/g, '<em>$1</em>');
+  for (let i = 0; i < 3 && s.includes('\u0000'); i++) s = s.replace(/\u0000(\d+)\u0000/g, (_, n) => keep[n]);
+  return s;
+}
+function markdown(src) {
+  const L = src.replace(/\r/g, '').split('\n');
+  const out = [];
+  let i = 0;
+  const item = /^(\s*)([-*•]|\d+[.)])\s+(.*)$/;
+  const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => inline(c.trim()));
+  const special = (l, n) => /^\s*```|^#{1,6}\s|^\s*>|^\s*([-*_])(\s*\1){2,}\s*$/.test(l) || item.test(l) || (l.includes('|') && /^\s*\|?\s*:?-{2,}/.test(n || ''));
+  const list = (min) => {
+    const first = item.exec(L[i]);
+    const ord = /\d/.test(first[2]);
+    let x = ord ? `<ol start="${parseInt(first[2], 10)}">` : '<ul>';
+    while (i < L.length) {
+      const m = item.exec(L[i]);
+      if (!m) {
+        if (!L[i].trim() && item.test(L[i + 1] || '') && item.exec(L[i + 1])[1].length >= min) { i++; continue; }
+        break;
+      }
+      const ind = m[1].length;
+      if (ind < min || (ind < min + 2 && /\d/.test(m[2]) !== ord)) break;
+      i++;
+      let body = inline(m[3]);
+      while (i < L.length && L[i].trim()) {
+        const n = item.exec(L[i]);
+        if (n && n[1].length >= ind + 2) body += list(n[1].length);
+        else if (!n && /^\s{2,}/.test(L[i]) && !/^\s*```/.test(L[i])) body += '<br>' + inline(L[i++].trim());
+        else break;
+      }
+      x += `<li>${body}</li>`;
+    }
+    return x + (ord ? '</ol>' : '</ul>');
+  };
+  while (i < L.length) {
+    const l = L[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if (/^\s*```/.test(l)) {
+      const c = [];
+      i++;
+      while (i < L.length && !/^\s*```\s*$/.test(L[i])) c.push(L[i++]);
+      i++;
+      out.push(`<pre><code>${escHtml(c.join('\n'))}</code></pre>`);
+    } else if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) { const t = m[1].length < 3 ? 'h3' : 'h4'; out.push(`<${t}>${inline(m[2])}</${t}>`); i++; }
+    else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; }
+    else if (/^\s*>/.test(l)) { const c = []; while (i < L.length && /^\s*>/.test(L[i])) c.push(inline(L[i++].replace(/^\s*>\s?/, ''))); out.push(`<blockquote>${c.join('<br>')}</blockquote>`); }
+    else if (l.includes('|') && /^\s*\|?\s*:?-{2,}[\s|:-]*$/.test(L[i + 1] || '')) {
+      let t = `<tr>${cells(l).map((c) => `<th>${c}</th>`).join('')}</tr>`;
+      i += 2;
+      while (i < L.length && L[i].includes('|')) t += `<tr>${cells(L[i++]).map((c) => `<td>${c}</td>`).join('')}</tr>`;
+      out.push(`<div class="tbl"><table>${t}</table></div>`);
+    } else if (item.test(l)) out.push(list(item.exec(l)[1].length));
+    else { const c = [inline(l)]; i++; while (i < L.length && L[i].trim() && !special(L[i], L[i + 1])) c.push(inline(L[i++])); out.push(`<p>${c.join('<br>')}</p>`); }
+  }
+  return out.join('');
+}
+function mentionHtml(text) {
+  const names = S.bots.flatMap((b) => [b.name, ...b.aliases]).concat(ALL).sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return inline(text).replace(new RegExp(`(?<![A-Za-z0-9._/])@(${names.join('|')})`, 'gi'), '<span class="at">$&</span>');
+}
+
+/* ---------- 메시지 ---------- */
+const bot = (id) => S.bots.find((b) => b.id === id) || S.catalog.find((b) => b.id === id) || { id, name: '삭제된 AI', color: 'slate' };
+const room = () => S.rooms.find((r) => r.id === roomId);
+const initial = (n) => [...n][0].toUpperCase();
+const avatar = (b) => h('span', { className: `av c-${b.color}`, ariaHidden: 'true' }, initial(b.name));
+const clock = (ts) => {
+  const d = new Date(ts);
+  const t = d.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+  return h('time', {}, d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`);
+};
+function render(m) {
+  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text);
+  if (m.kind === 'user') {
+    const body = h('div', { className: 'body', innerHTML: mentionHtml(m.text) });
+    const notes = [];
+    if (m.meta.removed) notes.push(`${m.meta.removed.join(', ')}: 지우고 보냈어요. 필요한 사이트나 앱에 직접 입력해 주세요.`);
+    if (m.meta.hidden) notes.push(`${m.meta.hidden.join(', ')}: 여기에만 보이고 AI에게는 가려져요.`);
+    const note = notes.length ? h('p', { className: 'safe' }, notes.join(' ')) : null;
+    return h('li', { className: 'mine' }, body, clock(m.ts), note);
+  }
+  const b = bot(m.author);
+  const body = h('div', { className: 'body' });
+  const foot = h('div', { className: 'foot' });
+  if (m.status === 'waiting') {
+    body.classList.add('hand');
+    const ta = h('textarea', { placeholder: `${b.name} 앱에서 받은 답을 붙여 넣으세요`, ariaLabel: `${b.name}의 답` });
+    body.append(h('p', {}, `${b.name}은 아직 직접 연결할 수 없어요. 요청을 복사해 앱에 보내고, 받은 답을 여기에 올려 주세요.`),
+      h('div', { className: 'req' }, m.meta.request), ta,
+      h('div', { className: 'acts' }, h('button', { className: 'text', onclick: () => copy(m.meta.request, `복사했어요. ${b.name} 앱에 붙여 넣으세요.`) }, '요청 복사'),
+        h('button', { className: 'primary', onclick: guard(() => api('POST', `/messages/${m.id}/answer`, { text: ta.value })) }, '답 올리기')));
+  } else {
+    body.classList.add('md');
+    if (m.text) body.innerHTML = markdown(m.text);
+    else if (m.status === 'streaming') body.append(h('p', { className: 'wait' }, '답변을 준비하고 있어요…'));
+    if (m.status === 'error') body.append(h('p', { className: 'err' }, m.meta.error));
+    if (m.status === 'stopped') body.append(h('p', { className: 'wait' }, '답변을 중지했어요.'));
+    if (m.meta.note) body.append(h('p', { className: 'wait' }, m.meta.note));
+    if (m.meta.links?.length) body.append(h('ul', { className: 'links' }, ...m.meta.links.map((l) => h('li', {}, h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.title)))));
+    if (m.status === 'streaming') foot.append(h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/stop`, {})) }, '중지'));
+    else if (m.text) foot.append(h('button', { className: 'text', onclick: () => copy(m.text, '답변을 복사했어요.') }, '복사'));
+    if (m.meta.pasted) foot.append('직접 옮긴 답');
+  }
+  return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts)), body, foot));
+}
+const log = $('#log');
+const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
+const toEnd = () => { log.scrollTop = log.scrollHeight; $('#jump').hidden = true; };
+log.addEventListener('scroll', () => { if (atEnd()) $('#jump').hidden = true; }, { passive: true });
+$('#jump').onclick = toEnd;
+
+function put(m) {
+  const stick = atEnd();
+  const old = nodes.get(m.id);
+  msgs.set(m.id, m);
+  const el = render(m);
+  nodes.set(m.id, el);
+  if (old) old.replaceWith(el); else $('#list').append(el);
+  if (stick || (m.kind === 'user' && !old)) toEnd(); else if (!old) $('#jump').hidden = false;
+}
+let painting = new Set();
+function onDelta(d) {
+  if (d.room !== roomId) return;
+  const m = msgs.get(d.id);
+  if (!m) return;
+  if (d.at > m.text.length) { loadRoom().catch(() => {}); return; }
+  m.text = m.text.slice(0, d.at) + d.text;
+  if (!painting.size) requestAnimationFrame(() => { const stick = atEnd(); for (const id of painting) { const n = nodes.get(id); const x = msgs.get(id); if (n && x?.status === 'streaming') $('.body', n).innerHTML = markdown(x.text); } painting = new Set(); if (stick) toEnd(); });
+  painting.add(d.id);
+}
+
+let loadSeq = 0;
+async function loadRoom() {
+  const id = roomId;
+  const seq = ++loadSeq;
+  const { list, more } = await api('GET', `/rooms/${id}/messages`);
+  if (id !== roomId || seq !== loadSeq) return;
+  // 붙여 넣던 피클 답은 새로고침 뒤에도 남긴다.
+  const drafts = new Map([...nodes].map(([k, n]) => [k, $('textarea', n)?.value]).filter((x) => x[1]));
+  msgs = new Map(list.map((m) => [m.id, m]));
+  nodes = new Map(list.map((m) => [m.id, render(m)]));
+  for (const [k, v] of drafts) { const t = nodes.has(k) && $('textarea', nodes.get(k)); if (t) t.value = v; }
+  $('#list').replaceChildren(...nodes.values());
+  if (!list.length) $('#list').append(h('li', { className: 'sys' }, S.bots.length ? '아래에서 AI를 골라 첫 메시지를 보내 보세요.' : '왼쪽 메뉴의 ‘친구 추가’에서 AI를 먼저 불러 주세요.'));
+  $('#older').hidden = !more;
+  toEnd();
+}
+$('#older').onclick = guard(async () => {
+  const first = Math.min(...msgs.keys());
+  const { list, more } = await api('GET', `/rooms/${roomId}/messages?before=${first}`);
+  const gap = log.scrollHeight - log.scrollTop;
+  const fresh = list.filter((m) => !msgs.has(m.id)).map((m) => { msgs.set(m.id, m); const n = render(m); nodes.set(m.id, n); return n; });
+  $('#list').prepend(...fresh);
+  $('#older').hidden = !more;
+  log.scrollTop = log.scrollHeight - gap;
+});
+
+/* ---------- 방 ---------- */
+function paintState() {
+  if (!room()) roomId = S.rooms[0].id;
+  $('#rooms').replaceChildren(...S.rooms.map((r) => {
+    const b = h('button', { onclick: () => { openRoom(r.id); drawer(false); } }, h('span', {}, r.name), unread[r.id] ? h('b', { ariaLabel: `새 메시지 ${unread[r.id]}개` }, String(unread[r.id])) : null);
+    if (r.id === roomId) b.setAttribute('aria-current', 'true');
+    return h('li', {}, b);
+  }));
+  const r = room();
+  const here = S.bots.filter((b) => r.bots.includes(b.id));
+  $('#roomName').textContent = r.name;
+  $('#roomWho').textContent = here.map((b) => b.name).join(', ') || 'AI 친구를 초대해 보세요';
+  $('#friends').replaceChildren(...S.bots.map((b) => h('li', {}, h('button', { onclick: () => { drawer(false); openFriends(); } }, avatar(b), h('span', {}, b.name), h('small', {}, b.manual ? '복사' : S.catalog.find((c) => c.id === b.id)?.ready ? '연결됨' : '확인 필요')))));
+  const none = !S.bots.length;
+  $('#banner').hidden = !none && here.length > 0;
+  $('#banner').replaceChildren(none ? '아직 AI 친구가 없어요. ' : '이 방에는 AI가 없어요. ', h('button', { className: 'text', onclick: () => (none ? openFriends() : openRoomDlg(room())) }, none ? '친구 추가' : '초대하기'));
+  $('#chips').replaceChildren(...here.map((b) => h('button', { type: 'button', className: `c-${b.color}`, onclick: () => insertMention(b.name) }, '@' + b.name)),
+    ...(here.length > 1 ? [h('button', { type: 'button', onclick: () => insertMention('모두') }, '@모두')] : []));
+  const n = Object.values(unread).reduce((a, b) => a + b, 0);
+  document.title = n ? `(${n}) ezongAI` : 'ezongAI';
+}
+function openRoom(id) {
+  if (id === roomId) return;
+  store.set('draft:' + roomId, input.value);
+  roomId = id;
+  delete unread[id];
+  store.set('room', id);
+  input.value = store.get('draft:' + id) || '';
+  grow();
+  paintState();
+  loadRoom().catch((e) => toast(e.message));
+}
+const drawer = (on) => { $('#side').classList.toggle('open', on); $('#shade').hidden = !on; };
+$('#menu').onclick = () => drawer(true);
+$('#shade').onclick = () => drawer(false);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { drawer(false); closePicker(); } });
+
+/* ---------- 입력창 ---------- */
+const input = $('#input');
+const grow = () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 2 + 'px'; };
+let pick = null; // {from, items, at}
+function closePicker() { pick = null; $('#picker').hidden = true; }
+function updatePicker() {
+  const m = /(?:^|[^A-Za-z0-9._])@([^\s@]*)$/.exec(input.value.slice(0, input.selectionStart));
+  if (!m) return closePicker();
+  const w = m[1].toLowerCase();
+  const list = S.bots.filter((b) => room().bots.includes(b.id)).map((b) => ({ b, names: [b.name, ...b.aliases] }));
+  list.push({ b: { name: '모두', color: 'slate' }, names: ALL });
+  const items = list.filter((x) => x.names.some((n) => n.toLowerCase().startsWith(w))).map((x) => x.b);
+  if (!items.length) return closePicker();
+  pick = { from: input.selectionStart - m[1].length - 1, items, at: 0 };
+  paintPicker();
+}
+function paintPicker() {
+  $('#picker').replaceChildren(...pick.items.map((b, i) => h('button', { type: 'button', role: 'option', ariaSelected: String(i === pick.at), onpointerdown: (e) => e.preventDefault(), onclick: () => choose(i) }, avatar(b), b.name)));
+  $('#picker').hidden = false;
+}
+function choose(i) {
+  const { from, items } = pick;
+  const end = input.selectionStart;
+  input.setRangeText(`@${items[i].name} `, from, end, 'end');
+  closePicker();
+  input.focus();
+  grow();
+}
+function insertMention(name) {
+  const p = input.selectionStart;
+  const pad = p && !/\s$/.test(input.value.slice(0, p)) ? ' ' : '';
+  input.setRangeText(`${pad}@${name} `, p, input.selectionEnd, 'end');
+  input.focus();
+  closePicker();
+  grow();
+}
+input.addEventListener('input', () => { grow(); updatePicker(); });
+input.addEventListener('blur', () => setTimeout(closePicker, 120));
+const touch = matchMedia('(pointer: coarse)').matches;
+input.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.keyCode === 229) return; // 한글 조합 중
+  if (pick) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); pick.at = (pick.at + (e.key === 'ArrowDown' ? 1 : pick.items.length - 1)) % pick.items.length; return paintPicker(); }
+    if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return choose(pick.at); }
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); $('#composer').requestSubmit(); }
+});
+let sending = false;
+$('#composer').onsubmit = guard(async (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text || sending) return;
+  sending = true;
+  $('#send').disabled = true;
+  const target = roomId;
+  try {
+    await api('POST', `/rooms/${target}/messages`, { text });
+    store.set('draft:' + target, '');
+    if (target === roomId) { input.value = ''; grow(); closePicker(); }
+  } finally { sending = false; $('#send').disabled = false; }
+});
+
+/* ---------- 방 만들기·초대 ---------- */
+const roomDlg = $('#roomDlg');
+let editing = null;
+function openRoomDlg(r) {
+  editing = r;
+  $('h2', roomDlg).textContent = r ? '초대·관리' : '새 방 만들기';
+  $('[name=name]', roomDlg).value = r ? r.name : '';
+  $('.checks', roomDlg).replaceChildren(...S.bots.map((b) => h('label', {}, h('input', { type: 'checkbox', value: b.id, checked: r ? r.bots.includes(b.id) : true }), b.name)));
+  $('.del', roomDlg).hidden = !r || S.rooms.length === 1;
+  $('.ok', roomDlg).textContent = r ? '저장' : '만들기';
+  $('.err', roomDlg).hidden = true;
+  drawer(false);
+  roomDlg.showModal();
+}
+const dlgGuard = (dlg, fn) => async (e) => { e?.preventDefault(); try { await fn(e); } catch (x) { const p = $('.err', dlg); p.textContent = x.message; p.hidden = false; } };
+$('#newRoom').onclick = () => openRoomDlg(null);
+$('#roomInfo').onclick = $('#invite').onclick = () => openRoomDlg(room());
+$('form', roomDlg).onsubmit = dlgGuard(roomDlg, async () => {
+  const body = { name: $('[name=name]', roomDlg).value, bots: [...roomDlg.querySelectorAll('.checks :checked')].map((x) => x.value) };
+  if (editing) await api('PATCH', `/rooms/${editing.id}`, body);
+  else { const { id } = await api('POST', '/rooms', body); await refresh(); openRoom(id); }
+  roomDlg.close();
+});
+let armed = 0;
+$('.del', roomDlg).onclick = dlgGuard(roomDlg, async (e) => {
+  const b = $('.del', roomDlg);
+  if (Date.now() - armed > 4000) { armed = Date.now(); b.textContent = '대화까지 모두 지우기'; setTimeout(() => { b.textContent = '방 삭제'; }, 4000); return; }
+  armed = 0;
+  await api('DELETE', `/rooms/${editing.id}`);
+  b.textContent = '방 삭제';
+  roomDlg.close();
+});
+for (const b of document.querySelectorAll('dialog .cancel')) b.onclick = () => b.closest('dialog').close();
+
+/* ---------- AI 친구 ---------- */
+const friendDlg = $('#friendDlg');
+let busy = null; // 연결 확인 중인 AI
+const failed = {}; // AI별 마지막 확인 결과
+function openFriends() { $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
+const act = (fn) => dlgGuard(friendDlg, async () => { $('.err', friendDlg).hidden = true; try { await fn(); } finally { await refresh(); paintFriends(); } });
+const addFriend = (c) => api('POST', '/friends', { provider: c.id, room: roomId });
+async function checkFriend(c, add) {
+  busy = c.id;
+  delete failed[c.id];
+  paintFriends();
+  try {
+    const r = await api('POST', `/providers/${c.id}/check`, {});
+    if (r.ok) { if (add) await addFriend(c); toast(`${c.name} 연결이 확인됐어요.`); } else failed[c.id] = r;
+  } finally { busy = null; }
+}
+function paintFriends() {
+  $('#friendRows').replaceChildren(...S.catalog.map((c) => {
+    const f = S.bots.find((b) => b.id === c.id);
+    const info = h('div', { className: 'fi' }, h('b', {}, c.name), h('small', {}, c.company));
+    const main = h('div', { className: 'fh' }, avatar(c), info);
+    const more = [];
+    const button = (t, fn, cls = 'text') => h('button', { type: 'button', className: cls, disabled: !!busy, onclick: act(fn) }, t);
+    if (c.manual) more.push(h('p', {}, '자동 연결이 안 돼요. 부르면 요청을 복사해 그 앱에 보내고, 받은 답을 붙여 넣어요.'));
+    if (busy === c.id) more.push(h('p', { role: 'status' }, '연결을 확인하고 있어요. 1분쯤 걸릴 수 있어요…'));
+    else if (!c.installed) more.push(h('p', {}, '서버에 공식 프로그램이 없어요. 서버에서 설치 명령어를 다시 실행해 주세요.'));
+    else if (!c.manual && !c.ready) {
+      more.push(h('p', {}, failed[c.id] ? failed[c.id].error : '내 구독 계정으로 서버에서 한 번 로그인해야 해요.'),
+        h('div', { className: 'cmd' }, h('code', {}, `sudo ${c.loginCommand}`), h('button', { type: 'button', className: 'text', onclick: () => copy(`sudo ${c.loginCommand}`, '복사했어요. 서버 화면에 붙여 넣으세요.') }, '복사')),
+        h('p', {}, '서버 화면에서 위 명령어로 로그인한 뒤 연결을 확인하세요.'));
+    }
+    if (f) {
+      if (!c.manual) {
+        const set = (body) => act(() => api('PATCH', `/friends/${c.id}`, body));
+        const opt = h('div', { className: 'opt' });
+        if (c.models.length) opt.append(h('select', { ariaLabel: `${c.name} 모델`, onchange: (e) => set({ model: e.target.value })() }, ...c.models.map(([v, t]) => h('option', { value: v, selected: v === f.model }, t))));
+        opt.append(h('label', { className: 'ck' }, h('input', { type: 'checkbox', checked: f.search, onchange: (e) => set({ search: e.target.checked })() }), '필요하면 웹 검색하기'));
+        more.push(opt);
+      }
+      const row = h('div', { className: 'acts' });
+      if (!c.manual && c.installed) row.append(button('연결 확인', () => checkFriend(c, false)));
+      row.append(button('친구 삭제', () => api('DELETE', `/friends/${c.id}`), 'text danger'));
+      more.push(row);
+    } else if (c.installed) main.append(c.ready ? button('추가', () => addFriend(c), 'primary') : button('연결 확인', () => checkFriend(c, true), 'primary'));
+    return h('li', { className: `friend c-${c.color}` }, main, ...more);
+  }));
+}
+$('#addFriend').onclick = () => { drawer(false); openFriends(); };
+$('form', friendDlg).onsubmit = (e) => { e.preventDefault(); friendDlg.close(); };
+
+/* ---------- 연결 ---------- */
+async function refresh() { S = await api('GET', '/state'); paintState(); }
+function connect() {
+  events?.close();
+  const es = events = new EventSource('/api/events');
+  es.onopen = () => { if (es === events) refresh().then(loadRoom).catch(() => {}); }; // 끊긴 사이의 메시지까지 다시 받는다
+  es.onerror = () => { if (es === events && es.readyState === EventSource.CLOSED) setTimeout(() => { if (es === events) api('GET', '/state').then(connect).catch(() => { if (es === events) es.onerror(); }); }, 3000); };
+  es.addEventListener('message', (e) => {
+    if (!e.data) return;
+    const m = JSON.parse(e.data);
+    if (m.room === roomId) { if (!msgs.size) $('#list').replaceChildren(); put(m); }
+    else if (m.kind === 'user' || m.status === 'done') { unread[m.room] = (unread[m.room] || 0) + 1; paintState(); }
+  });
+  es.addEventListener('delta', (e) => onDelta(JSON.parse(e.data)));
+  es.addEventListener('state', (e) => { const before = roomId; S = JSON.parse(e.data); paintState(); if (friendDlg.open && !busy && !friendDlg.contains(document.activeElement?.closest('select'))) paintFriends(); if (before !== roomId) loadRoom().catch(() => {}); });
+}
+// 폰에서 앱을 다시 열면 연결을 새로 잡는다.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (S && Date.now() - hiddenAt > 15000) connect();
+});
+
+function showLogin() {
+  events?.close();
+  events = null;
+  S = null;
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+}
+async function start() {
+  S = await api('GET', '/state');
+  $('#login').hidden = true;
+  $('#app').hidden = false;
+  roomId = store.get('room');
+  paintState();
+  input.value = store.get('draft:' + roomId) || '';
+  grow();
+  connect();
+}
+$('#loginForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const err = $('.err', f);
+  err.hidden = true;
+  try {
+    await api('POST', '/login', { password: f.elements.password.value });
+    f.elements.password.value = '';
+    await start();
+  } catch (x) { err.textContent = x.message; err.hidden = false; }
+};
+$('#logout').onclick = guard(async () => { await api('POST', '/logout', {}); showLogin(); });
+
+/* ---------- 앱 설치 ---------- */
+let installEvent = null;
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; $('#install').hidden = false; });
+addEventListener('appinstalled', () => { $('#install').hidden = true; });
+if (ios && !standalone) $('#install').hidden = false;
+$('#install').onclick = async () => {
+  if (installEvent) { installEvent.prompt(); installEvent = null; $('#install').hidden = true; } else toast('공유 버튼을 누르고 ‘홈 화면에 추가’를 고르세요.');
+};
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+start().catch((e) => { showLogin(); if (!/로그인/.test(e.message)) toast(e.message); });

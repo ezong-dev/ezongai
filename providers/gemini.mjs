@@ -1,0 +1,24 @@
+import path from 'node:path';
+// 제미나이: 공식 프로그램 Antigravity CLI(agy)를 내 구독 계정으로 실행한다.
+const SETTINGS = { agentMode: 'default', toolPermission: 'request-review', permissions: { allow: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)', 'mcp(*)'] } };
+export default {
+  id: 'gemini', name: '제미나이', aliases: ['제미니', 'gemini'], company: 'Google', color: 'blue',
+  bin: 'agy', binEnv: 'AGY_PATH', loginCommand: 'ezongai login gemini',
+  models: [],
+  dropEnv: /^(GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_|GOOGLE_APPLICATION_CREDENTIALS)/,
+  args: (dir) => ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--settings', path.join(dir, 'settings.json')],
+  files: () => ({ 'settings.json': JSON.stringify(SETTINGS) }),
+  stdin: (job) => JSON.stringify({ event: 'user', message: { content: `${job.system}\n${job.search ? '' : '웹 검색은 하지 마라.\n'}\n---\n${job.prompt}` } }) + '\n',
+  event(j, st, out) {
+    const s = j.step_update;
+    if (j.event === 'step_update' && s?.step_type === 'agent_response' && s.text_delta) {
+      if (st.text && st.step !== s.step_index) out.push('\n\n');
+      st.text = true;
+      st.step = s.step_index;
+      out.push(s.text_delta);
+    } else if (j.event === 'result') {
+      if (j.result.status === 'SUCCESS') out.done(j.result.response || undefined);
+      else out.fail(j.result.error || '제미나이가 답하지 못했어요.');
+    }
+  },
+};

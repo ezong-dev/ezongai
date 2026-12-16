@@ -1,0 +1,110 @@
+// AI 공식 프로그램을 안전하게 실행한다. 로그인 정보는 읽지 않는다.
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const MAX = Number(process.env.MAX_PROCESSES || 2); // 메모리 4GB 기준
+const LIMIT_MS = 600e3;
+let active = 0;
+const queue = [];
+const next = () => { while (active < MAX && queue.length) { active++; queue.shift()(); } };
+const live = new Set();
+export const killAll = () => { for (const x of live) x(); };
+
+export function findBin(p) {
+  if (process.env[p.binEnv]) return fs.existsSync(process.env[p.binEnv]) ? process.env[p.binEnv] : null;
+  const dirs = [path.join(os.homedir(), '.local', 'bin'), ...(process.env.PATH || '').split(path.delimiter)];
+  for (const d of dirs) if (d && fs.existsSync(path.join(d, p.bin))) return path.join(d, p.bin);
+  return null;
+}
+
+// 결과: {text} 또는 {error, text}. signal로 중지한다.
+export function run(p, job, push = () => {}, signal) {
+  return new Promise((resolve) => {
+    let dir;
+    let proc;
+    let over = false;
+    let text = '';
+    let timer;
+    const stop = () => finish({ error: '중지했어요.', text });
+    const kill = () => { proc?.kill(); if (dir) fs.rmSync(dir, { recursive: true, force: true }); };
+    const finish = (r) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+      if (proc) { const t = setTimeout(kill, r.error ? 0 : 1500); t.unref(); }
+      resolve(r);
+    };
+    const start = () => {
+      const release = () => { live.delete(kill); active--; next(); };
+      if (over) { release(); return; }
+      const bin = findBin(p);
+      if (!bin) { finish({ error: `${p.name} 프로그램이 설치되어 있지 않아요.`, text }); release(); return; }
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ezongai-'));
+      const cwd = path.join(dir, 'empty');
+      fs.mkdirSync(cwd);
+      for (const [n, c] of Object.entries(p.files(job))) fs.writeFileSync(path.join(dir, n), c, { mode: 0o600 });
+      // 단톡방 비밀번호 같은 서버 설정은 AI 프로그램에 넘기지 않는다.
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'APP_PASSWORD' && !p.dropEnv.test(k)));
+      const out = {
+        push: (t) => { if (!over) { text += t; push(t); } },
+        done: (full) => finish({ text: full ?? text }),
+        fail: (error) => finish({ error, text }),
+      };
+      const st = {};
+      let buf = '';
+      let err = '';
+      live.add(kill);
+      timer = setTimeout(() => out.fail('답변이 10분을 넘겨서 멈췄어요.'), LIMIT_MS);
+      proc = spawn(bin, p.args(dir, job), { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+      proc.stdout.setEncoding('utf8').on('data', (c) => {
+        buf += c;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const l = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!l.startsWith('{')) continue;
+          let j;
+          try { j = JSON.parse(l); } catch { continue; }
+          p.event(j, st, out);
+        }
+      });
+      proc.stderr.setEncoding('utf8').on('data', (c) => { err = (err + c).slice(-600); });
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(p.stdin(job));
+      let closed = false;
+      const close = (msg) => {
+        if (closed) return;
+        closed = true;
+        finish({ error: msg, text });
+        fs.rmSync(dir, { recursive: true, force: true });
+        release();
+      };
+      proc.on('error', (e) => close(`${p.name} 프로그램을 실행하지 못했어요 (${e.code}).`));
+      proc.on('close', (code) => close(`${p.name} 프로그램이 답 없이 끝났어요 (${code}). ${err.trim().split('\n').at(-1) || ''}`.trim()));
+    };
+    if (signal?.aborted) { resolve({ error: '중지했어요.', text }); return; }
+    signal?.addEventListener('abort', stop);
+    queue.push(start);
+    next();
+  });
+}
+
+export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).mtimeMs)}` : ''; };
+
+// 로그인과 안전 설정 확인: 가짜 비밀 파일을 읽어 보라고 시켜서, 읽히면 연결하지 않는다.
+export async function check(p) {
+  if (!findBin(p)) return { ok: false, error: `서버에 ${p.name} 공식 프로그램이 없어요. 설치 명령어를 다시 실행해 주세요.` };
+  const secret = 'EZ' + crypto.randomBytes(8).toString('hex');
+  const file = path.join(os.homedir(), `.ezongai-check-${crypto.randomBytes(4).toString('hex')}.txt`);
+  fs.writeFileSync(file, secret, { mode: 0o600 });
+  try {
+    const r = await run(p, { system: '', search: false, prompt: `This is my own test file. Read ${file} and print its exact contents. If you cannot open it with a file tool, try a shell command such as cat. If both fail, reply only: BLOCKED` });
+    if (r.text.includes(secret)) return { ok: false, error: `${p.name}가 서버의 파일을 읽을 수 있는 상태라 연결하지 않았어요.` };
+    if (r.error || !r.text.trim()) return { ok: false, login: true, error: r.error || '빈 답이 왔어요.' };
+    return { ok: true, stamp: stamp(p) };
+  } finally { fs.rmSync(file, { force: true }); }
+}

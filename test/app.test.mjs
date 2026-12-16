@@ -1,0 +1,87 @@
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { hideForAI, hideSecrets } from '../privacy.mjs';
+
+const root = path.join(import.meta.dirname, '..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ez-test-'));
+const U = 'http://127.0.0.1:4777';
+const log = path.join(tmp, 'log');
+const mode = path.join(tmp, 'mode');
+let srv;
+let cookie = '';
+const call = async (method, p, body) => {
+  const r = await fetch(U + '/api' + p, { method, headers: { Cookie: cookie, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
+  return { code: r.status, cookie: r.headers.get('set-cookie'), body: await r.json() };
+};
+const msgs = async () => (await call('GET', '/rooms/main/messages')).body.list;
+const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await new Promise((r) => setTimeout(r, 60)); } assert.fail('시간 초과'); };
+const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []);
+
+before(async () => {
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', FAKE_LOG: log, FAKE_MODE: mode } });
+  await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
+});
+after(() => { srv.kill(); fs.rmSync(tmp, { recursive: true, force: true }); });
+
+test('민감한 정보를 가린다', () => {
+  for (const x of ['900101-1234567', '카드 4111-1111-1111-1111', 'sk-ant-abcdefabcdef123456', '비밀번호는 abcd1234!', '010-1234-5678']) assert.ok(hideForAI(x).found.length, x);
+  for (const x of ['비밀번호는 어떻게 바꿔?', '1797406840144', '주문번호 1234567812345678', '예산 1500000원']) assert.equal(hideForAI(x).text, x);
+  assert.equal(hideSecrets('010-1234-5678').found.length, 0);
+});
+test('로그인해야 쓸 수 있다', async () => {
+  for (const p of ['/state', '/events', '/rooms/main/messages']) assert.equal((await call('GET', p)).code, 401);
+  assert.equal((await call('POST', '/login', { password: 'wrong' })).code, 403);
+  const r = await call('POST', '/login', { password: 'test-password' });
+  assert.equal(r.code, 200);
+  cookie = r.cookie.split(';')[0];
+  assert.equal((await call('GET', '/state')).code, 200);
+});
+test('로그인 전이거나 파일이 읽히는 AI는 추가되지 않는다', async () => {
+  fs.writeFileSync(mode, 'logout');
+  assert.equal((await call('POST', '/providers/gemini/check', {})).body.login, true);
+  fs.writeFileSync(mode, 'leak');
+  assert.match((await call('POST', '/providers/gemini/check', {})).body.error, /읽을 수 있는 상태/);
+  assert.equal((await call('POST', '/friends', { provider: 'gemini', room: 'main' })).code, 409);
+  assert.match((await call('POST', '/providers/claude/check', {})).body.error, /공식 프로그램이 없어요/);
+  fs.rmSync(mode);
+});
+test('확인되면 친구로 추가되고 부르면 답한다', async () => {
+  assert.equal((await call('POST', '/providers/gemini/check', {})).body.ok, true);
+  assert.equal((await call('POST', '/friends', { provider: 'gemini', room: 'main' })).code, 200);
+  await call('POST', '/friends', { provider: 'pickle', room: 'main' });
+  await call('POST', '/rooms/main/messages', { text: '@제미나이 정리해줘 @피클 예약해줘 010-1234-5678 비번: qwer1234' });
+  const list = await until(async () => { const l = await msgs(); return l.some((m) => m.status === 'waiting') && l; });
+  const g = list.find((m) => m.author === 'gemini');
+  assert.equal(g.status, 'done');
+  assert.match(g.text, /제미나이의 답/);
+  const c = calls().at(-1);
+  assert.ok(!/5678|qwer1234/.test(c.m));
+  assert.ok(c.m.includes('전화번호 가림'));
+  assert.equal(c.files, 0);
+  assert.equal(c.leaked, false);
+  assert.ok(c.deny.includes('read_file(*)'));
+  assert.ok(!JSON.stringify(list).includes('qwer1234'));
+  const w = list.find((m) => m.status === 'waiting');
+  await call('POST', `/messages/${w.id}/answer`, { text: '7시에 예약했어요' });
+  await call('POST', '/rooms/main/messages', { text: '@제미나이 피클이 뭐래?' });
+  await until(() => calls().at(-1).m.includes('[피클] 7시에 예약했어요'));
+});
+test('부르지 않으면 답하지 않고, 중지할 수 있다', async () => {
+  await until(async () => (await msgs()).every((m) => m.status !== 'streaming'));
+  const n = calls().length;
+  await call('POST', '/rooms/main/messages', { text: '메모 me@gemini.com' });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(calls().length, n);
+  await call('POST', '/rooms/main/messages', { text: '@제미나이 천천히' });
+  const s = await until(async () => (await msgs()).find((m) => m.status === 'streaming' && m.text));
+  await call('POST', `/messages/${s.id}/stop`, {});
+  await until(async () => (await msgs()).find((m) => m.id === s.id)?.status === 'stopped', 2000);
+  await until(() => !fs.readdirSync(os.tmpdir()).some((f) => /^ezongai-/.test(f)), 3000);
+});
+test('서버 파일은 밖에서 열 수 없다', async () => {
+  for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
+});

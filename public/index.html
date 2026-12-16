@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>ezongAI</title>
+<meta name="description" content="내 AI들을 한 단톡방에 모아 @이름으로 부르세요.">
+<meta name="theme-color" content="#f3f5f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14191a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ezongAI">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="login" hidden>
+  <form id="loginForm">
+    <img src="/icons/icon-192.png" alt="" width="64" height="64">
+    <h1>ezongAI</h1>
+    <p>내 AI들을 한 방에 모아 @이름으로 부르세요.</p>
+    <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+    <p class="err" role="alert" hidden></p>
+    <button class="primary">들어가기</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <nav id="side" aria-label="방 목록">
+    <h1>ezongAI</h1>
+    <header><h2>단톡방</h2><button id="newRoom" class="text">새 방</button></header>
+    <ul id="rooms"></ul>
+    <header><h2>AI 친구</h2><button id="addFriend" class="text">친구 추가</button></header>
+    <ul id="friends"></ul>
+    <footer>
+      <button id="install" class="text" hidden>앱으로 설치</button>
+      <button id="logout" class="text">로그아웃</button>
+    </footer>
+  </nav>
+  <section id="chat">
+    <header id="top">
+      <button id="menu" class="icon" aria-label="방 목록 열기"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+      <button id="roomInfo"><strong id="roomName"></strong><span id="roomWho"></span></button>
+      <button id="invite" class="text">초대·관리</button>
+    </header>
+    <p id="banner" hidden></p>
+    <div id="log" tabindex="-1"><button id="older" class="text" hidden>이전 대화 보기</button><ol id="list"></ol></div>
+    <button id="jump" hidden>새 메시지 보기</button>
+    <form id="composer">
+      <div id="picker" role="listbox" aria-label="부를 AI" hidden></div>
+      <div id="chips" aria-label="AI 부르기"></div>
+      <div class="row"><textarea id="input" rows="1" placeholder="@클로드 이거 정리해 줘" aria-label="메시지" maxlength="20000"></textarea>
+      <button class="primary" id="send">보내기</button></div>
+    </form>
+  </section>
+  <div id="shade" hidden></div>
+</div>
+
+<dialog id="roomDlg"><form method="dialog">
+  <h2></h2>
+  <label>방 이름<input name="name" maxlength="40" required></label>
+  <fieldset><legend>이 방에 있는 AI</legend><div class="checks"></div></fieldset>
+  <p class="err" role="alert" hidden></p>
+  <menu><button type="button" class="text danger del">방 삭제</button><span></span><button type="button" class="text cancel">취소</button><button type="submit" class="primary ok">저장</button></menu>
+</form></dialog>
+
+<dialog id="friendDlg"><form method="dialog">
+  <h2>AI 친구</h2>
+  <p class="err" role="alert" hidden></p>
+  <ul id="friendRows"></ul>
+  <menu><span></span><button type="submit" class="text">닫기</button></menu>
+</form></dialog>
+<div id="toast" role="status"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
