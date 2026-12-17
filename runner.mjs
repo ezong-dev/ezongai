@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const MAX = Number(process.env.MAX_PROCESSES || 2); // 메모리 4GB 기준
+const MAX = Number(process.env.MAX_PROCESSES || 2);
 const LIMIT_MS = 600e3;
 let active = 0;
 const queue = [];

@@ -15,7 +15,7 @@ button:disabled{opacity:.45;cursor:default}
 .danger{color:var(--err)}.err{color:var(--err);margin:0;font-size:15px}
 input,textarea,select{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
 input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--act);flex:none}
-label{display:grid;gap:4px;font-size:14px;font-weight:600}label input{font-size:16px;font-weight:400}
+label{display:grid;gap:4px;font-size:14px;font-weight:600}label input,label select{font-size:16px;font-weight:400}
 
 #login{min-height:100dvh;display:grid;place-items:center;padding:24px}
 #login form{display:grid;gap:14px;width:min(340px,100%)}
@@ -46,7 +46,7 @@ label{display:grid;gap:4px;font-size:14px;font-weight:600}label input{font-size:
 #jump{position:absolute;left:50%;translate:-50%;bottom:150px;background:var(--ink);color:var(--bg);border-radius:20px;padding:6px 16px;font-size:14px;font-weight:600}
 .msg{display:grid;grid-template-columns:36px minmax(0,1fr);column-gap:10px;max-width:100%}
 .av{width:36px;height:36px;border-radius:12px;display:grid;place-items:center;font-weight:700;background:var(--soft);color:var(--bg);font-size:15px}
-.who{display:flex;gap:8px;align-items:baseline;font-size:14px;line-height:1.4;margin-bottom:4px}.who b{font-weight:650}.who time,.mine time{color:var(--soft);font-size:13px}
+.who{display:flex;gap:8px;align-items:baseline;font-size:14px;line-height:1.4;margin-bottom:4px}.who b{font-weight:650}.who time,.who .why,.mine time{color:var(--soft);font-size:13px}
 .body{background:var(--panel);border-radius:4px 14px 14px 14px;padding:10px 14px;width:fit-content;max-width:min(100%,640px)}
 .mine{display:flex;flex-direction:row-reverse;align-items:flex-end;gap:8px}
 .mine .body{background:var(--mine);color:var(--mine-ink);border-radius:14px 4px 14px 14px;max-width:min(84%,560px);white-space:pre-wrap}

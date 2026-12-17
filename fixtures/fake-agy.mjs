@@ -15,6 +15,6 @@ if (process.env.FAKE_MODE && fs.existsSync(process.env.FAKE_MODE)) {
 }
 const t = f ? 'BLOCKED' : '제미나이의 답이에요. **확인했어요**.';
 e({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: t.slice(0, 5) } });
-if (m.includes('천천히')) await new Promise((r) => setTimeout(r, 8000));
+if (/천천히[^\n]*\n\n---\n위 대화/.test(m)) await new Promise((r) => setTimeout(r, 8000));
 e({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: t.slice(5) } });
 e({ event: 'result', result: { status: 'SUCCESS', response: t } });

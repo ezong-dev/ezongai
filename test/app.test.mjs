@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hideForAI, hideSecrets } from '../privacy.mjs';
+import { byRule, route } from '../router.mjs';
 
 const root = path.join(import.meta.dirname, '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ez-test-'));
@@ -70,7 +71,8 @@ test('확인되면 친구로 추가되고 부르면 답한다', async () => {
   await call('POST', '/rooms/main/messages', { text: '@제미나이 피클이 뭐래?' });
   await until(() => calls().at(-1).m.includes('[피클] 7시에 예약했어요'));
 });
-test('부르지 않으면 답하지 않고, 중지할 수 있다', async () => {
+test('메모 설정이면 답하지 않고, 중지할 수 있다', async () => {
+  await call('PATCH', '/rooms/main', { lead: '' });
   await until(async () => (await msgs()).every((m) => m.status !== 'streaming'));
   const n = calls().length;
   await call('POST', '/rooms/main/messages', { text: '메모 me@gemini.com' });
@@ -81,6 +83,33 @@ test('부르지 않으면 답하지 않고, 중지할 수 있다', async () => {
   await call('POST', `/messages/${s.id}/stop`, {});
   await until(async () => (await msgs()).find((m) => m.id === s.id)?.status === 'stopped', 2000);
   await until(() => !fs.readdirSync(os.tmpdir()).some((f) => /^ezongai-/.test(f)), 3000);
+});
+test('이름을 안 부르면 알아서 맡긴다', async () => {
+  await call('PATCH', '/rooms/main', { lead: 'auto' });
+  const n = calls().length;
+  await call('POST', '/rooms/main/messages', { text: '오늘 뭐 먹지' });
+  await until(() => calls().length === n + 1);
+  const a = await until(async () => { const m = (await msgs()).at(-1); return m.status === 'done' && m; });
+  assert.equal(a.meta.why, '생활');
+  await call('POST', '/rooms/main/messages', { text: '토요일 7시 식당 예약해줘' });
+  const w = await until(async () => { const m = (await msgs()).at(-1); return m.status === 'waiting' && m; });
+  assert.equal(w.author, 'pickle');
+  assert.equal(calls().length, n + 1);
+});
+test('누가 맡을지 고르는 기준', async () => {
+  const all = ['gemini', 'claude', 'gpt', 'muse', 'pickle'];
+  const cases = { '이 에러 왜 나?': 'claude', '파이썬 함수 짜줘': 'claude', '식당 예약 시스템 코드 짜줘': 'claude', '비 오는 날 갈 만한 데 추천해줘': 'gemini', '치과에 전화해줘': 'pickle', '식당 예약하는 법 알려줘': 'gemini', '내일 3시 회의 일정 등록해줘': 'pickle' };
+  for (const [t, id] of Object.entries(cases)) assert.equal(byRule(t, all).id, id, t);
+  assert.equal(byRule('이 에러 왜 나?', ['gemini']).id, 'gemini');
+  let asked = 0;
+  const judge = (a) => async () => { asked++; return a; };
+  const say = (text) => [{ who: '사용자', text }];
+  assert.deepEqual(await route(say('내일 회의 좀 챙겨줘'), all, judge('sec muse')), { id: 'muse', kind: 'sec' });
+  assert.equal((await route(say('에러 고쳐줘'), all, judge('life gemini'))).id, 'claude');
+  assert.equal(asked, 1);
+  assert.equal((await route(say('안녕'), all, judge('모르겠어요'))).id, 'gemini');
+  assert.equal((await route(say('안녕'), ['gemini', 'claude'], judge('sec pickle'))).id, 'gemini');
+  assert.equal((await route(say('안녕'), all, async () => { throw new Error(); })).id, 'gemini');
 });
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);

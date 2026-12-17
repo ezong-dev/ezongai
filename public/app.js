@@ -133,7 +133,7 @@ function render(m) {
   if (m.status === 'waiting') {
     body.classList.add('hand');
     const ta = h('textarea', { placeholder: `${b.name} 앱에서 받은 답을 붙여 넣으세요`, ariaLabel: `${b.name}의 답` });
-    body.append(h('p', {}, `${b.name}은 아직 직접 연결할 수 없어요. 요청을 복사해 앱에 보내고, 받은 답을 여기에 올려 주세요.`),
+    body.append(h('p', {}, `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`),
       h('div', { className: 'req' }, m.meta.request), ta,
       h('div', { className: 'acts' }, h('button', { className: 'text', onclick: () => copy(m.meta.request, `복사했어요. ${b.name} 앱에 붙여 넣으세요.`) }, '요청 복사'),
         h('button', { className: 'primary', onclick: guard(() => api('POST', `/messages/${m.id}/answer`, { text: ta.value })) }, '답 올리기')));
@@ -149,7 +149,7 @@ function render(m) {
     else if (m.text) foot.append(h('button', { className: 'text', onclick: () => copy(m.text, '답변을 복사했어요.') }, '복사'));
     if (m.meta.pasted) foot.append('직접 옮긴 답');
   }
-  return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts)), body, foot));
+  return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts), m.meta.why ? h('span', { className: 'why' }, `${m.meta.why} 담당으로 고름`) : null), body, foot));
 }
 const log = $('#log');
 const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
@@ -215,6 +215,8 @@ function paintState() {
   const here = S.bots.filter((b) => r.bots.includes(b.id));
   $('#roomName').textContent = r.name;
   $('#roomWho').textContent = here.map((b) => b.name).join(', ') || 'AI 친구를 초대해 보세요';
+  const lead = here.find((b) => b.id === r.lead);
+  input.placeholder = here.length && r.lead === 'auto' ? '그냥 말하면 알맞은 AI가 답해요' : lead ? `${lead.name}에게 바로 말하기` : here.length ? `@${here[0].name} 이거 정리해 줘` : '메모 남기기';
   $('#friends').replaceChildren(...S.bots.map((b) => h('li', {}, h('button', { onclick: () => { drawer(false); openFriends(); } }, avatar(b), h('span', {}, b.name), h('small', {}, b.manual ? '복사' : S.catalog.find((c) => c.id === b.id)?.ready ? '연결됨' : '확인 필요')))));
   const none = !S.bots.length;
   $('#banner').hidden = !none && here.length > 0;
@@ -310,6 +312,10 @@ function openRoomDlg(r) {
   $('h2', roomDlg).textContent = r ? '초대·관리' : '새 방 만들기';
   $('[name=name]', roomDlg).value = r ? r.name : '';
   $('.checks', roomDlg).replaceChildren(...S.bots.map((b) => h('label', {}, h('input', { type: 'checkbox', value: b.id, checked: r ? r.bots.includes(b.id) : true }), b.name)));
+  const lead = $('[name=lead]', roomDlg);
+  const fill = (v) => { const on = [...roomDlg.querySelectorAll('.checks :checked')].map((x) => x.value); lead.replaceChildren(h('option', { value: 'auto', selected: v === 'auto' }, '알아서 고르기'), ...S.bots.filter((b) => on.includes(b.id)).map((b) => h('option', { value: b.id, selected: b.id === v }, `항상 ${b.name}`)), h('option', { value: '', selected: v === '' }, '답하지 않기 (메모)')); };
+  fill(r ? r.lead : 'auto');
+  $('.checks', roomDlg).onchange = () => fill(lead.value);
   $('.del', roomDlg).hidden = !r || S.rooms.length === 1;
   $('.ok', roomDlg).textContent = r ? '저장' : '만들기';
   $('.err', roomDlg).hidden = true;
@@ -320,7 +326,7 @@ const dlgGuard = (dlg, fn) => async (e) => { e?.preventDefault(); try { await fn
 $('#newRoom').onclick = () => openRoomDlg(null);
 $('#roomInfo').onclick = $('#invite').onclick = () => openRoomDlg(room());
 $('form', roomDlg).onsubmit = dlgGuard(roomDlg, async () => {
-  const body = { name: $('[name=name]', roomDlg).value, bots: [...roomDlg.querySelectorAll('.checks :checked')].map((x) => x.value) };
+  const body = { name: $('[name=name]', roomDlg).value, bots: [...roomDlg.querySelectorAll('.checks :checked')].map((x) => x.value), lead: $('[name=lead]', roomDlg).value };
   if (editing) await api('PATCH', `/rooms/${editing.id}`, body);
   else { const { id } = await api('POST', '/rooms', body); await refresh(); openRoom(id); }
   roomDlg.close();
@@ -397,8 +403,9 @@ function connect() {
     if (!e.data) return;
     const m = JSON.parse(e.data);
     if (m.room === roomId) { if (!msgs.size) $('#list').replaceChildren(); put(m); }
-    else if (m.kind === 'user' || m.status === 'done') { unread[m.room] = (unread[m.room] || 0) + 1; paintState(); }
+    else if (m.kind === 'bot' && m.status !== 'streaming') { unread[m.room] = (unread[m.room] || 0) + 1; paintState(); }
   });
+  es.addEventListener('routing', (e) => { const d = JSON.parse(e.data); if (d.room !== roomId) return; $('#routing')?.remove(); if (d.on) { const s = atEnd(); $('#list').append(h('li', { id: 'routing', className: 'sys' }, '누가 답하면 좋을지 고르고 있어요…')); if (s) toEnd(); } });
   es.addEventListener('delta', (e) => onDelta(JSON.parse(e.data)));
   es.addEventListener('state', (e) => { const before = roomId; S = JSON.parse(e.data); paintState(); if (friendDlg.open && !busy && !friendDlg.contains(document.activeElement?.closest('select'))) paintFriends(); if (before !== roomId) loadRoom().catch(() => {}); });
 }

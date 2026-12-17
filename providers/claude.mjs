@@ -1,7 +1,7 @@
 import path from 'node:path';
 // 클로드: 공식 프로그램 Claude Code를 내 구독 계정으로 실행한다.
 export default {
-  id: 'claude', name: '클로드', aliases: ['claude'], company: 'Anthropic', color: 'clay',
+  id: 'claude', name: '클로드', aliases: ['claude'], company: 'Anthropic', color: 'clay', role: '개발과 기술 질문 담당. 긴 글이나 깊은 분석도 잘한다.',
   bin: 'claude', binEnv: 'CLAUDE_PATH', loginCommand: 'ezongai login claude',
   models: [['sonnet', 'Sonnet (기본)'], ['opus', 'Opus (더 깊게, 한도를 더 씀)'], ['haiku', 'Haiku (빠르게)']],
   // API 키가 남아 있으면 구독 대신 따로 과금되므로 빼고 실행한다.

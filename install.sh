@@ -11,8 +11,8 @@ APP=/opt/ezongai DATA=/var/lib/ezongai CONF=/etc/ezongai U=ezongai
 export DEBIAN_FRONTEND=noninteractive
 say() { printf '\n== %s\n' "$*"; }
 
-if [ "$(free -m | awk '/^Mem:/{print $2}')" -lt 3500 ]; then
-  echo "주의: 메모리가 4GB보다 작아요. 클로드 공식 프로그램은 4GB 이상을 권장해요."
+if [ "$(free -m | awk '/^Mem:/{print $2}')" -lt 1700 ]; then
+  echo "주의: 메모리가 2GB보다 작아서 답하다가 멈출 수 있어요."
 fi
 
 mkdir -p "$CONF"; chmod 700 "$CONF"
@@ -51,7 +51,7 @@ as bash -c 'cd; command -v agy >/dev/null || curl -fsSL https://antigravity.goog
 say "단톡방 설치"
 install -d -m 755 "$APP"
 rm -rf "$APP/public" "$APP/providers"
-cp -R "$SRC"/{server.mjs,runner.mjs,privacy.mjs,package.json,public,providers} "$APP/"
+cp -R "$SRC"/{server.mjs,runner.mjs,router.mjs,privacy.mjs,package.json,public,providers} "$APP/"
 chown -R root:root "$APP"; chmod -R a+rX,go-w "$APP"
 printf '%s\n' "$SRC" > "$CONF/source"
 install -m 755 "$SRC/ezongai.sh" /usr/local/bin/ezongai
