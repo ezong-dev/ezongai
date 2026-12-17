@@ -48,7 +48,18 @@ test('로그인 전이거나 파일이 읽히는 AI는 추가되지 않는다', 
   assert.match((await call('POST', '/providers/gemini/check', {})).body.error, /읽을 수 있는 상태/);
   assert.equal((await call('POST', '/friends', { provider: 'gemini', room: 'main' })).code, 409);
   assert.match((await call('POST', '/providers/claude/check', {})).body.error, /공식 프로그램이 없어요/);
+  // 로그인이 안 된 채 신호만 오면 친구가 되지 않는다
+  fs.writeFileSync(mode, 'logout');
+  fs.writeFileSync(path.join(tmp, 'data/connect-gemini'), '');
+  const gem = async () => { const s = (await call('GET', '/state')).body; return { ...s.catalog.find((c) => c.id === 'gemini'), friend: s.bots.some((b) => b.id === 'gemini') }; };
+  await until(async () => (await gem()).error === '아직 로그인되지 않았어요.');
+  assert.equal((await gem()).friend, false);
   fs.rmSync(mode);
+  // 로그인을 마치면 저절로 확인하고 방에 들어온다
+  fs.writeFileSync(path.join(tmp, 'data/connect-gemini'), '');
+  await until(async () => (await gem()).friend);
+  assert.ok((await call('GET', '/state')).body.rooms[0].bots.includes('gemini'));
+  await call('DELETE', '/friends/gemini');
 });
 test('확인되면 친구로 추가되고 부르면 답한다', async () => {
   assert.equal((await call('POST', '/providers/gemini/check', {})).body.ok, true);

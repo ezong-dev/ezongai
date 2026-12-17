@@ -7,11 +7,12 @@ as() { cd "/home/$U"; runuser -u "$U" -- env -i HOME="/home/$U" USER="$U" TERM="
 case "${1:-}" in
   login)
     case "${2:-}" in
-      claude) as claude auth login ;;
-      gemini) echo "구글 계정으로 로그인한 뒤, 입력창이 나오면 /exit 를 입력해 나오세요."; as agy ;;
+      claude) as claude auth login || { echo "로그인이 끝나지 않았어요. 다시 해 주세요. (login not finished)"; exit 1; } ;;
+      gemini) echo "구글 계정으로 로그인한 뒤, 입력창이 나오면 /exit 를 입력해 나오세요."; as agy || true ;;
       *) echo "사용법: sudo ezongai login claude | gemini"; exit 1 ;;
     esac
-    echo; echo "이제 단톡방의 친구 추가에서 ‘연결 확인’을 누르세요." ;;
+    as touch "/var/lib/ezongai/connect-$2"
+    echo; echo "단톡방에 자동으로 연결하고 있어요. 1분쯤 뒤에 단톡방을 보세요." ;;
   logs) journalctl -u ezongai -n "${2:-100}" --no-pager ;;
   restart) systemctl restart ezongai; echo "다시 켰어요." ;;
   status) systemctl --no-pager --lines=0 status ezongai || true; echo "주소: https://$(cat $CONF/domain)" ;;

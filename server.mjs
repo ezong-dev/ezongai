@@ -88,7 +88,7 @@ const pushState = () => broadcast('state', publicState());
 const isReady = (id) => !!kvGet('ready:' + id);
 const publicState = () => ({
   bots: getBots(), rooms: getRooms(),
-  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id) })),
+  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id) })),
 });
 
 /* ---------- 멘션 ---------- */
@@ -155,17 +155,43 @@ function buildPrompt(bot, room, upToId) {
 
 // 프로그램이 업데이트되면 다음 호출 전에 안전 확인을 다시 한다.
 const checking = new Map();
+const lastError = new Map();
 function ensureReady(p) {
   if (kvGet('ready:' + p.id) === stamp(p) && stamp(p)) return { ok: true };
   if (!checking.has(p.id)) {
     checking.set(p.id, check(p).then((r) => {
-      if (r.ok) kvSet('ready:' + p.id, r.stamp); else q('DELETE FROM kv WHERE k=?').run('ready:' + p.id);
-      pushState();
+      if (r.ok) { kvSet('ready:' + p.id, r.stamp); lastError.delete(p.id); } else { q('DELETE FROM kv WHERE k=?').run('ready:' + p.id); lastError.set(p.id, /not (logged|signed) in|log ?in|sign ?in|authenticat/i.test(r.error) ? '아직 로그인되지 않았어요.' : r.error); }
       return r;
-    }).finally(() => checking.delete(p.id)));
+    }).finally(() => { checking.delete(p.id); pushState(); }));
+    pushState();
   }
   return checking.get(p.id);
 }
+function addFriend(p, rooms) {
+  const pos = (q('SELECT MAX(pos) AS n FROM friends').get().n ?? -1) + 1;
+  q('INSERT INTO friends VALUES (?,?,?,?,?,?,?,?)').run(p.id, p.name, JSON.stringify(p.aliases), p.id, p.color, p.models?.[0]?.[0] || '', 1, pos);
+  for (const room of rooms) {
+    q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify([...room.bots, p.id]), room.id);
+    addMessage(room.id, 'system', '', `${p.name} 님이 들어왔어요.`);
+  }
+  pushState();
+}
+
+// 서버에서 `ezongai login`을 마치면 신호 파일이 생긴다. 그러면 확인하고 친구로 넣는 것까지 알아서 한다.
+async function connectAfterLogin(p) {
+  await checking.get(p.id)?.catch(() => {}); // 로그인 전에 시작한 확인은 믿지 않는다
+  q('DELETE FROM kv WHERE k=?').run('ready:' + p.id);
+  const r = await ensureReady(p);
+  if (r.ok && !getBots().some((b) => b.id === p.id)) addFriend(p, getRooms());
+}
+setInterval(() => {
+  for (const p of PROVIDERS) {
+    const f = path.join(DATA_DIR, 'connect-' + p.id);
+    if (p.manual || !fs.existsSync(f)) continue;
+    fs.rmSync(f, { force: true });
+    connectAfterLogin(p).catch((e) => console.error(e));
+  }
+}, 1000).unref();
 
 async function callBot(bot, room, askId, upToId, why) {
   const p = provider(bot.provider);
@@ -183,7 +209,7 @@ async function callBot(bot, room, askId, upToId, why) {
   const fail = (msg) => { m.status = 'error'; m.meta.error = String(msg).slice(0, 400); };
   try {
     const c = await ensureReady(p);
-    if (!c.ok) fail(c.login ? `${bot.name} 로그인이 필요해요. 친구 관리에서 연결을 확인해 주세요. (${c.error})` : c.error);
+    if (!c.ok) fail(c.login ? `${bot.name} 로그인이 필요해요. AI 친구에서 연결해 주세요. (${c.error})` : c.error);
     else {
       const log = turns.map((t) => (t.role === 'assistant' ? `[${bot.name} (너)] ${t.content}` : t.content)).join('\n\n');
       const r = await run(p, {
@@ -363,16 +389,10 @@ async function api(req, res, url) {
     const b = await readJson(req);
     const p = provider(b.provider);
     if (!p) throw new Bad(400, '추가할 AI를 골라 주세요.');
-    if (!p.manual && !isReady(p.id)) throw new Bad(409, '먼저 연결을 확인해 주세요.');
+    if (!p.manual && !isReady(p.id)) throw new Bad(409, '먼저 연결해 주세요.');
     if (getBots().some((x) => x.id === p.id)) throw new Bad(409, '이미 친구예요.');
-    const pos = (q('SELECT MAX(pos) AS n FROM friends').get().n ?? -1) + 1;
-    q('INSERT INTO friends VALUES (?,?,?,?,?,?,?,?)').run(p.id, p.name, JSON.stringify(p.aliases), p.id, p.color, p.models?.[0]?.[0] || '', 1, pos);
     const room = getRoom(String(b.room || ''));
-    if (room) {
-      q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify([...room.bots, p.id]), room.id);
-      addMessage(room.id, 'system', '', `${p.name} 님이 들어왔어요.`);
-    }
-    pushState();
+    addFriend(p, room ? [room] : []);
     return send({});
   }
   if ((m = /^\/api\/friends\/([\w-]+)$/.exec(url.pathname))) {

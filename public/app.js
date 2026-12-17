@@ -344,18 +344,16 @@ for (const b of document.querySelectorAll('dialog .cancel')) b.onclick = () => b
 
 /* ---------- AI 친구 ---------- */
 const friendDlg = $('#friendDlg');
-let busy = null; // 연결 확인 중인 AI
-const failed = {}; // AI별 마지막 확인 결과
+let busy = null; // 연결 중인 AI
 function openFriends() { $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
 const act = (fn) => dlgGuard(friendDlg, async () => { $('.err', friendDlg).hidden = true; try { await fn(); } finally { await refresh(); paintFriends(); } });
 const addFriend = (c) => api('POST', '/friends', { provider: c.id, room: roomId });
 async function checkFriend(c, add) {
   busy = c.id;
-  delete failed[c.id];
   paintFriends();
   try {
     const r = await api('POST', `/providers/${c.id}/check`, {});
-    if (r.ok) { if (add) await addFriend(c); toast(`${c.name} 연결이 확인됐어요.`); } else failed[c.id] = r;
+    if (r.ok) { if (add && !(await api('GET', '/state')).bots.some((b) => b.id === c.id)) await addFriend(c); toast(`${c.name} 연결됐어요.`); }
   } finally { busy = null; }
 }
 function paintFriends() {
@@ -364,14 +362,14 @@ function paintFriends() {
     const info = h('div', { className: 'fi' }, h('b', {}, c.name), h('small', {}, c.company));
     const main = h('div', { className: 'fh' }, avatar(c), info);
     const more = [];
-    const button = (t, fn, cls = 'text') => h('button', { type: 'button', className: cls, disabled: !!busy, onclick: act(fn) }, t);
+    const button = (t, fn, cls = 'text') => h('button', { type: 'button', className: cls, disabled: !!busy || c.connecting, onclick: act(fn) }, t);
     if (c.manual) more.push(h('p', {}, '자동 연결이 안 돼요. 부르면 요청을 복사해 그 앱에 보내고, 받은 답을 붙여 넣어요.'));
-    if (busy === c.id) more.push(h('p', { role: 'status' }, '연결을 확인하고 있어요. 1분쯤 걸릴 수 있어요…'));
+    if (busy === c.id || c.connecting) more.push(h('p', { role: 'status' }, '연결하고 있어요. 1분쯤 걸릴 수 있어요…'));
     else if (!c.installed) more.push(h('p', {}, '서버에 공식 프로그램이 없어요. 서버에서 설치 명령어를 다시 실행해 주세요.'));
     else if (!c.manual && !c.ready) {
-      more.push(h('p', {}, failed[c.id] ? failed[c.id].error : '내 구독 계정으로 서버에서 한 번 로그인해야 해요.'),
+      more.push(h('p', {}, c.error || '처음 한 번만 내 구독 계정으로 로그인하면 돼요.'),
         h('div', { className: 'cmd' }, h('code', {}, `sudo ${c.loginCommand}`), h('button', { type: 'button', className: 'text', onclick: () => copy(`sudo ${c.loginCommand}`, '복사했어요. 서버 화면에 붙여 넣으세요.') }, '복사')),
-        h('p', {}, '서버 화면에서 위 명령어로 로그인한 뒤 연결을 확인하세요.'));
+        h('p', {}, '서버 화면에서 위 명령어로 로그인하면 여기는 자동으로 연결돼요.'));
     }
     if (f) {
       if (!c.manual) {
@@ -382,10 +380,10 @@ function paintFriends() {
         more.push(opt);
       }
       const row = h('div', { className: 'acts' });
-      if (!c.manual && c.installed) row.append(button('연결 확인', () => checkFriend(c, false)));
+      if (!c.manual && c.installed) row.append(button('다시 연결', () => checkFriend(c, false)));
       row.append(button('친구 삭제', () => api('DELETE', `/friends/${c.id}`), 'text danger'));
       more.push(row);
-    } else if (c.installed) main.append(c.ready ? button('추가', () => addFriend(c), 'primary') : button('연결 확인', () => checkFriend(c, true), 'primary'));
+    } else if (c.installed) main.append(c.ready ? button('추가', () => addFriend(c), 'primary') : button('연결', () => checkFriend(c, true), 'primary'));
     return h('li', { className: `friend c-${c.color}` }, main, ...more);
   }));
 }
