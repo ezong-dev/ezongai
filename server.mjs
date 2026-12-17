@@ -268,10 +268,10 @@ async function respond(room, ask) {
   if (missing.length) addMessage(room.id, 'system', '', `${missing.join(', ')} 님은 이 방에 없어요. 초대·관리에서 부를 수 있어요.`);
 
   if (all) {
-    // @모두: 서로의 답을 보지 않고 동시에 답한다. 손으로 전달하는 AI는 따로 불렀을 때만.
+    // @모두: 서로의 답을 보지 않고 동시에 답한다. 비서(뮤즈, 피클)는 이름을 따로 불렀을 때만 답한다.
     const here = bots.filter((b) => inRoom(b.id));
-    const auto = here.some((b) => !b.manual);
-    const list = here.filter((b) => !b.manual || !auto || ids.includes(b.id)); // 비서만 있는 방이면 비서 모두에게
+    const list = here.filter((b) => !b.manual || ids.includes(b.id));
+    if (!list.length) addMessage(room.id, 'system', '', '뮤즈와 피클은 이름을 불러야 답해요.');
     await Promise.all(list.map((b) => (b.manual ? handOff(b, room, ask) : callBot(b, room, ask.id, ask.id))));
     return;
   }

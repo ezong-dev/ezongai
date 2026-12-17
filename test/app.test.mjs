@@ -153,6 +153,20 @@ test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다
   await call('DELETE', '/providers/muse/box');
   assert.equal((await box('GET', '', token)).code, 401);
 });
+test('@모두에는 뮤즈와 피클이 답하지 않는다', async () => {
+  const last = (await msgs()).at(-1).id;
+  const bots = (await call('GET', '/state')).body.rooms.find((r) => r.id === 'main').bots;
+  assert.ok(bots.includes('pickle') && bots.includes('muse') && bots.includes('gemini'));
+  await call('POST', '/rooms/main/messages', { text: '@모두 안녕' });
+  const got = () => msgs().then((l) => l.filter((m) => m.id > last && m.kind === 'bot'));
+  await until(async () => { const l = await got(); return l.length >= 2 && l.every((m) => m.status === 'done'); });
+  assert.deepEqual((await got()).map((m) => m.author).sort(), ['gemini', 'gpt']);
+  await call('PATCH', '/rooms/main', { bots: ['muse', 'pickle'] });
+  await call('POST', '/rooms/main/messages', { text: '@모두 안녕' });
+  await until(async () => (await msgs()).some((m) => m.text === '뮤즈와 피클은 이름을 불러야 답해요.'));
+  assert.equal((await got()).length, 2);
+  await call('PATCH', '/rooms/main', { bots });
+});
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
 });
