@@ -17,16 +17,31 @@ fi
 
 mkdir -p "$CONF"; chmod 700 "$CONF"
 if [ ! -f "$CONF/env" ]; then
+  # 한 글자마다 *를 찍어서 입력이 들어가는지 보이게 한다. 브라우저 터미널은 한글이 깨져서 영어도 같이 쓴다.
+  ask() {
+    local c; REPLY=""; printf '%s' "$1"
+    while IFS= read -rsn1 c; do
+      case "$c" in
+        "") break ;;
+        $'\x7f'|$'\b') if [ -n "$REPLY" ]; then REPLY=${REPLY%?}; printf '\b \b'; fi ;;
+        *) REPLY+=$c; printf '*' ;;
+      esac
+    done
+    echo
+  }
+  TTY=$(stty -g </dev/tty); trap 'stty "$TTY" </dev/tty' EXIT; stty -echo </dev/tty
+  echo "단톡방 비밀번호를 정하세요 / Choose a chat password (10+ characters, English keyboard)"
   while :; do
-    read -rsp "단톡방 비밀번호 (10자 이상, 화면에 안 보여요): " P </dev/tty; echo
-    read -rsp "한 번 더: " P2 </dev/tty; echo
-    if [ "$P" != "$P2" ]; then echo "서로 달라요."
-    elif [ "${#P}" -lt 10 ]; then echo "10자 이상으로 정해 주세요."
-    elif [[ ! "$P" =~ ^[A-Za-z0-9!@#%^*_+=.,:?~-]+$ ]]; then echo "영문, 숫자, ! @ # % ^ * _ + = . , : ? ~ - 만 쓸 수 있어요."
-    else break; fi
+    ask "Password (1/2): " </dev/tty; P=$REPLY
+    if [[ ! "$P" =~ ^[A-Za-z0-9!@#%^*_+=.,:?~-]*$ ]]; then echo "-> NOT ALLOWED: use A-Z a-z 0-9 ! @ # % ^ * _ + = . , : ? ~ - (영문, 숫자, 이 기호만)"; continue; fi
+    if [ "${#P}" -lt 10 ]; then echo "-> TOO SHORT: ${#P} characters, need 10 (10자 이상)"; continue; fi
+    ask "Again    (2/2): " </dev/tty
+    if [ "$P" = "$REPLY" ]; then echo "-> OK"; break; fi
+    echo "-> DIFFERENT: try again (서로 달라요)"
   done
+  stty "$TTY" </dev/tty; trap - EXIT
   (umask 077; printf "APP_PASSWORD='%s'\n" "$P" > "$CONF/env")
-  unset P P2
+  unset P REPLY
 fi
 
 say "필요한 프로그램 설치"
