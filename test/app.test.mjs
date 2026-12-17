@@ -309,6 +309,12 @@ test('이름 뒤에 "한테"가 붙으면 부탁할 상대일 뿐, 받는 사람
   assert.equal(back.meta.via, '제미나이의 답을 받아서');
   assert.match(back.meta.request, /^제미나이에게 부탁한 것의 답이 왔어요[\s\S]*\[제미나이의 답\] 제미나이의 답이에요[\s\S]*\[처음 요청\] @제미나이 한테/);
   await call('POST', `/messages/${back.id}/answer`, { text: '23일은 비어 있어요.' });
+  // 답장에서 이름이 말 중간에 나오면 답장 상대가 받는다
+  const d = (await send('비행 일정 궁금하면 @클로드 얘나 @제미나이 얘한테 물어봐', back.id)).body;
+  const w2 = await until(async () => (await after(d.id)).find((m) => m.author === 'muse'));
+  assert.equal((await after(d.id)).length, 1);
+  assert.match(w2.meta.request, /부를 수 있는 AI: 제미나이, 챗GPT\./);
+  await call('POST', `/messages/${w2.id}/answer`, { text: '알겠어요.' });
   // 조사 없이 부르면 그 AI가 직접 답한다
   const b = (await send('@제미나이를 불러서 확인해 줘')).body;
   await until(async () => (await after(b.id)).some((m) => m.status === 'done'));

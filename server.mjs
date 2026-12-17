@@ -112,6 +112,7 @@ export function parseMentions(text, bots) {
   const re = new RegExp(`(?<![A-Za-z0-9._])@(${names.map((n) => esc(n[0])).join('|')})`, 'gi');
   const ids = [];
   const refs = [];
+  const at = {}; // 받는 사람 이름이 처음 나온 자리
   let all = false;
   for (const m of text.matchAll(re)) {
     const id = names.find((n) => n[0] === m[1].toLowerCase())[1];
@@ -119,9 +120,9 @@ export function parseMentions(text, bots) {
     const after = text.slice(m.index + m[0].length);
     if (id !== '*' && (OBJ.test(after) || OBJ_SPACED.test(after))) { if (!refs.includes(id)) refs.push(id); continue; }
     if (id === '*') all = true;
-    else if (!ids.includes(id)) ids.push(id);
+    else if (!ids.includes(id)) { ids.push(id); at[id] = m.index; }
   }
-  return { ids, all, refs: refs.filter((i) => !ids.includes(i)) };
+  return { ids, all, at, refs: refs.filter((i) => !ids.includes(i)) };
 }
 const OBJ = /^(?:한테서?|에게서?|께(?!서)|더러|이랑|랑|하고|와|과|의|를|을)(?=$|[\s.,!?~)」』"'])/;
 const OBJ_SPACED = /^\s+(?:한테서?|에게서?|께(?!서)|더러)(?=$|[\s.,!?~)」』"'])/;
@@ -349,12 +350,17 @@ async function choose(room, ask) {
 
 async function respond(room, ask) {
   const bots = getBots();
-  const { ids, all } = parseMentions(ask.text, bots);
+  const { ids, all, at } = parseMentions(ask.text, bots);
   const inRoom = (id) => room.bots.includes(id);
   let why;
-  // 답장은 이름을 안 써도 그 말을 한 AI에게 간다.
+  // 답장은 그 말을 한 AI에게 간다. "@제미나이 이거 맞아?"처럼 이름으로 말을 시작했을 때만 그 AI가 직접 받고,
+  // "궁금하면 @제미나이 얘한테 물어봐"처럼 중간에 나온 이름은 부탁할 상대로 본다.
   const to = ask.meta.reply?.author;
-  if (!ids.length && !all && bots.some((b) => b.id === to)) ids.push(to);
+  if (bots.some((b) => b.id === to) && !all) {
+    const end = /^(?:\s*@[^\s@]+)*/.exec(ask.text)[0].length;
+    const head = ids.filter((id) => at[id] < end);
+    ids.splice(0, ids.length, ...(head.length ? head : [to]));
+  }
   else if (!ids.length && !all) {
     if (room.lead === 'auto' && room.bots.length) {
       broadcast('routing', { room: room.id, on: true });
