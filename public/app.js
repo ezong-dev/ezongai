@@ -208,6 +208,13 @@ $('#older').onclick = guard(async () => {
 });
 
 /* ---------- 방 ---------- */
+// 뮤즈와 피클은 마지막으로 확인하러 온 때를 보고 정한다.
+function linkState(c) {
+  if (!c?.manual) return c?.ready ? '연결됨' : '연결 필요';
+  if (!c.box) return '연결 필요';
+  if (!c.boxSeen) return '첫 확인 대기';
+  return Date.now() - c.boxSeen < 30 * 60e3 ? '연결됨' : '30분 넘게 확인 없음';
+}
 function paintState() {
   if (!room()) roomId = S.rooms[0].id;
   $('#rooms').replaceChildren(...S.rooms.map((r) => {
@@ -221,7 +228,7 @@ function paintState() {
   $('#roomWho').textContent = here.map((b) => b.name).join(', ') || 'AI 친구를 초대해 보세요';
   const lead = here.find((b) => b.id === r.lead);
   input.placeholder = here.length && r.lead === 'auto' ? '그냥 말하면 알맞은 AI가 답해요' : lead ? `${lead.name}에게 바로 말하기` : here.length ? `@${here[0].name} 이거 정리해 줘` : '메모 남기기';
-  $('#friends').replaceChildren(...S.bots.map((b) => h('li', {}, h('button', { onclick: () => { drawer(false); openFriends(); } }, avatar(b), h('span', {}, b.name), h('small', {}, b.manual ? '복사' : S.catalog.find((c) => c.id === b.id)?.ready ? '연결됨' : '확인 필요')))));
+  $('#friends').replaceChildren(...S.bots.map((b) => h('li', {}, h('button', { onclick: () => { drawer(false); openFriends(); } }, avatar(b), h('span', {}, b.name), h('small', {}, linkState(S.catalog.find((c) => c.id === b.id)))))));
   const none = !S.bots.length;
   $('#banner').hidden = !none && here.length > 0;
   $('#banner').replaceChildren(none ? '아직 AI 친구가 없어요. ' : '이 방에는 AI가 없어요. ', h('button', { className: 'text', onclick: () => (none ? openFriends() : openRoomDlg(room())) }, none ? '친구 추가' : '초대하기'));
