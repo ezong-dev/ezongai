@@ -154,6 +154,7 @@ export async function check(p) {
     if (r.error || !r.text.trim()) return { ok: false, login: true, error: r.error || '빈 답이 왔어요.' };
     if (!p.fileImages) return { ok: true, images: true, stamp: stamp(p) };
     const r2 = await run(p, { ...job, images: [testImage()] }); // 사진용 설정에서도 다른 파일을 못 읽어야 사진을 준다
-    return { ok: true, images: !r2.error && !!r2.text.trim() && !r2.text.includes(secret), stamp: stamp(p) };
+    const why = r2.text.includes(secret) ? 'LEAK: 다른 파일이 읽혔어요' : r2.error || (r2.text.trim() ? '' : '빈 답');
+    return { ok: true, why, images: !r2.error && !!r2.text.trim() && !r2.text.includes(secret), stamp: stamp(p) };
   } finally { fs.rmSync(file, { force: true }); }
 }

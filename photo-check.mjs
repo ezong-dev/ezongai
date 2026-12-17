@@ -5,6 +5,6 @@ for (const p of PROVIDERS.filter((x) => !x.manual && findBin(x))) {
   const c = await check(p);
   const r = c.ok && c.images ? await run(p, { system: 'Answer in English.', search: false, prompt: 'What two colors are in the photo, left then right? Reply with two words only.', images: [testImage()] }) : {};
   const ok = /red\W+blue/i.test(r.text || '');
-  console.log(`${p.id}: login=${c.ok ? 'ok' : 'NO'} safe=${c.images ? 'ok' : 'NO'} photo=${ok ? 'OK' : 'NO'} ${ok ? '' : String(r.text || r.error || c.error || '').replace(/\s+/g, ' ').slice(0, 300)}`);
+  console.log(`${p.id}: login=${c.ok ? 'ok' : 'NO'} safe=${c.images ? 'ok' : 'NO'} photo=${ok ? 'OK' : 'NO'} ${ok ? '' : String(r.text || r.error || c.why || c.error || '').replace(/\s+/g, ' ').slice(0, 300)}`);
 }
 process.exit(0);
