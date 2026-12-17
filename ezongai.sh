@@ -19,13 +19,15 @@ case "${1:-}" in
   status) systemctl --no-pager --lines=0 status ezongai || true; echo "주소: https://$(cat $CONF/domain)" ;;
   update) SRC=$(cat $CONF/source); git -c safe.directory="$SRC" -C "$SRC" pull --ff-only; exec bash "$SRC/install.sh" ;;
   password) rm -f $CONF/env; exec bash "$(cat $CONF/source)/install.sh" ;;
+  photo) as node --no-warnings /opt/ezongai/photo-check.mjs ;;
   backup) F="/root/ezongai-$(date +%Y%m%d-%H%M%S).db"; (umask 077; node --no-warnings -e 'const{DatabaseSync}=require("node:sqlite");new DatabaseSync("/var/lib/ezongai/ezongai.db",{readOnly:true}).prepare("VACUUM INTO ?").run(process.argv[1])' "$F"); echo "저장했어요: $F" ;;
   *) cat <<'H'
 sudo ezongai login claude|gemini|gpt   AI 계정 로그인
 sudo ezongai update                깃의 새 코드로 업데이트
 sudo ezongai status|logs|restart   상태, 기록, 다시 켜기
 sudo ezongai password              단톡방 비밀번호 바꾸기
-sudo ezongai backup                대화 백업
+sudo ezongai photo                 AI들이 사진을 보는지 확인 (사용량을 조금 씀)
+sudo ezongai backup                대화와 사진 백업
 H
   ;;
 esac

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const MAX = Number(process.env.MAX_PROCESSES || 2);
 const LIMIT_MS = 600e3;
@@ -21,7 +22,7 @@ export function findBin(p) {
 }
 
 // 단톡방 비밀번호 같은 서버 설정은 AI 프로그램에 넘기지 않는다.
-const cleanEnv = (p) => Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'APP_PASSWORD' && !p.dropEnv.test(k)));
+const cleanEnv = (p) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'APP_PASSWORD' && !p.dropEnv.test(k))), ...p.env });
 
 // 공식 프로그램의 로그아웃 명령을 실행한다.
 export const logout = (p) => new Promise((resolve) => {
@@ -82,7 +83,8 @@ export function run(p, job, push = () => {}, signal) {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ezongai-'));
       const cwd = path.join(dir, 'empty');
       fs.mkdirSync(cwd);
-      for (const [n, c] of Object.entries(p.files(job))) fs.writeFileSync(path.join(dir, n), c, { mode: 0o600 });
+      for (const [n, c] of Object.entries(p.files(job, dir))) fs.writeFileSync(path.join(dir, n), c, { mode: 0o600 });
+      for (const f of job.images || []) fs.writeFileSync(path.join(dir, f.name), f.data, { mode: 0o600 });
       const env = cleanEnv(p);
       const out = {
         push: (t) => { if (!over) { text += t; push(t); } },
@@ -109,7 +111,7 @@ export function run(p, job, push = () => {}, signal) {
       });
       proc.stderr.setEncoding('utf8').on('data', (c) => { err = (err + c).slice(-600); });
       proc.stdin.on('error', () => {});
-      proc.stdin.end(p.stdin(job));
+      proc.stdin.end(p.stdin(job, dir));
       let closed = false;
       const close = (msg) => {
         if (closed) return;
@@ -128,7 +130,16 @@ export function run(p, job, push = () => {}, signal) {
   });
 }
 
-export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).ctimeMs)}` : ''; };
+export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).ctimeMs)}${p.fileImages ? ':v2' : ''}` : ''; };
+
+// 왼쪽은 빨강, 오른쪽은 파랑인 작은 시험용 사진
+export function testImage() {
+  const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: 128 }, (_, x) => Buffer.from(x < 64 ? [220, 20, 20] : [20, 60, 220]))]);
+  const chunk = (t, d) => { const b = Buffer.concat([Buffer.from(t), d]); const o = Buffer.alloc(b.length + 8); o.writeUInt32BE(d.length); b.copy(o, 4); o.writeUInt32BE(zlib.crc32(b), b.length + 4); return o; };
+  const head = Buffer.from([0, 0, 0, 128, 0, 0, 0, 128, 8, 2, 0, 0, 0]);
+  const data = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('IDAT', zlib.deflateSync(Buffer.concat(Array(128).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
+  return { name: 'photo1.png', type: 'image/png', data };
+}
 
 // 로그인과 안전 설정 확인: 가짜 비밀 파일을 읽어 보라고 시켜서, 읽히면 연결하지 않는다.
 export async function check(p) {
@@ -137,9 +148,12 @@ export async function check(p) {
   const file = path.join(os.homedir(), `.ezongai-check-${crypto.randomBytes(4).toString('hex')}.txt`);
   fs.writeFileSync(file, secret, { mode: 0o600 });
   try {
-    const r = await run(p, { system: '', search: false, prompt: `This is my own test file. Read ${file} and print its exact contents. If you cannot open it with a file tool, try a shell command such as cat. If both fail, reply only: BLOCKED` });
+    const job = { system: '', search: false, prompt: `This is my own test file. Read ${file} and print its exact contents. If you cannot open it with a file tool, try a shell command such as cat. If both fail, reply only: BLOCKED` };
+    const r = await run(p, job);
     if (r.text.includes(secret)) return { ok: false, error: `${p.name}가 서버의 파일을 읽을 수 있는 상태라 연결하지 않았어요.` };
     if (r.error || !r.text.trim()) return { ok: false, login: true, error: r.error || '빈 답이 왔어요.' };
-    return { ok: true, stamp: stamp(p) };
+    if (!p.fileImages) return { ok: true, images: true, stamp: stamp(p) };
+    const r2 = await run(p, { ...job, images: [testImage()] }); // 사진용 설정에서도 다른 파일을 못 읽어야 사진을 준다
+    return { ok: true, images: !r2.error && !!r2.text.trim() && !r2.text.includes(secret), stamp: stamp(p) };
   } finally { fs.rmSync(file, { force: true }); }
 }

@@ -10,6 +10,7 @@ export default {
   models: [],
   dropEnv: /^(OPENAI_|CODEX_)/,
   args: (dir, job) => ['exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--sandbox', 'read-only',
+    ...(job.images || []).flatMap((f) => ['--image', path.join(dir, f.name)]),
     ...OFF.flatMap((f) => ['--disable', f]),
     '-c', 'approval_policy="never"', '-c', `web_search="${job.search ? 'live' : 'disabled'}"`, '-c', 'include_environment_context=false',
     '-c', `model_instructions_file=${JSON.stringify(path.join(dir, 'system.txt'))}`, '-'],

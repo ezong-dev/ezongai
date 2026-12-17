@@ -6,7 +6,7 @@ let b = '';
 for await (const c of process.stdin) b += c;
 const m = JSON.parse(b).message.content;
 const settings = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf('--settings') + 1]));
-if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ m, deny: settings.permissions.deny, files: fs.readdirSync('.').length, leaked: !!process.env.APP_PASSWORD }) + '\n');
+if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ m, deny: settings.permissions.deny, allow: settings.permissions.allow, photos: settings.permissions.allow.map((x) => fs.statSync(/^read_file\((.*)\)$/.exec(x)[1]).size), files: fs.readdirSync('.').length, leaked: !!process.env.APP_PASSWORD }) + '\n');
 const e = (o) => console.log(JSON.stringify(o));
 const f = /Read (\S+) and print/.exec(m);
 if (process.env.FAKE_MODE && fs.existsSync(process.env.FAKE_MODE)) {

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hideForAI, hideSecrets } from '../privacy.mjs';
+import { testImage } from '../runner.mjs';
 import { byRule, route } from '../router.mjs';
 
 const root = path.join(import.meta.dirname, '..');
@@ -186,6 +187,35 @@ test('답장은 이름을 안 써도 그 말을 한 AI에게 간다', async () =
   assert.match(w.meta.request, /^그럼 11시로 바꿔줘[\s\S]*답장이야:[\s\S]*10시 회의/);
   assert.equal((await send('x', c.id)).code, 400);
   assert.equal((await send('x', 999999)).code, 400);
+});
+test('사진: 올린 사진만 부른 AI와 비서에게 전달된다', async () => {
+  const png = testImage().data;
+  const up = async (body, type = 'image/png') => { const r = await fetch(U + '/api/files', { method: 'POST', headers: { cookie, 'Content-Type': type }, body }); return { code: r.status, body: await r.json() }; };
+  assert.equal((await up('<svg onload=alert(1)>', 'image/svg+xml')).code, 415);
+  assert.equal((await up(png, 'text/plain')).code, 415);
+  assert.equal((await fetch(U + '/api/files', { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png })).status, 401);
+  const id = (await up(png)).body.id;
+  const m = (await call('POST', '/rooms/main/messages', { text: '@제미나이 이거 뭐야?', files: [id] })).body;
+  assert.deepEqual(m.meta.files, [id]);
+  await until(async () => (await msgs()).some((x) => x.id > m.id && x.author === 'gemini' && x.status === 'done'));
+  const c = calls().at(-1);
+  assert.deepEqual(c.photos, [png.length]);
+  assert.ok(!c.deny.includes('read_file(*)') && c.deny.includes('command(*)'));
+  assert.match(c.m, /\[나, 사진 1 첨부\] @제미나이 이거 뭐야\?/);
+  const got = await fetch(`${U}/api/files/${id}`, { headers: { cookie } });
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.equal((await fetch(`${U}/api/files/${id}`)).status, 401);
+  assert.equal((await call('POST', '/rooms/main/messages', { text: 'x', files: [id] })).code, 400); // 이미 보낸 사진
+  // 비서는 자기가 맡은 요청의 사진만 열쇠로 받는다
+  const key = (await call('POST', '/providers/muse/box', {})).body.token;
+  const other = (await call('POST', '/providers/pickle/box', {})).body.token;
+  const id2 = (await up(png)).body.id;
+  await call('POST', '/rooms/main/messages', { text: '@뮤즈', files: [id2] });
+  const H = (t) => ({ headers: { Authorization: 'Bearer ' + t } });
+  const box = await until(async () => (await (await fetch(U + '/api/box', H(key))).json()).messages.find((x) => x.images));
+  assert.equal((await fetch(box.images[0], H(key))).status, 200);
+  assert.equal((await fetch(box.images[0], H(other))).status, 404);
+  assert.equal((await fetch(`${U}/api/box/files/${id}`, H(key))).status, 404);
 });
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);

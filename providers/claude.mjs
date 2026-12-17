@@ -6,12 +6,16 @@ export default {
   models: [['sonnet', 'Sonnet (기본)'], ['opus', 'Opus (더 깊게, 한도를 더 씀)'], ['haiku', 'Haiku (빠르게)']],
   // API 키가 남아 있으면 구독 대신 따로 과금되므로 빼고 실행한다.
   dropEnv: /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDECODE$)/,
+  env: { CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1' }, // 대화 제목을 만드느라 한도를 더 쓰지 않게
   args: (dir, job) => ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--restricted', '--safe-mode', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence',
     '--tools', job.search ? 'WebSearch' : '', ...(job.search ? ['--allowedTools', 'WebSearch'] : []),
+    ...(job.images?.length ? ['--input-format', 'stream-json'] : []),
     '--system-prompt-file', path.join(dir, 'system.txt'), '--model', job.model || 'sonnet'],
   files: (job) => ({ 'system.txt': job.system }),
-  stdin: (job) => job.prompt,
+  stdin: (job) => (job.images?.length ? JSON.stringify({ type: 'user', message: { role: 'user', content: [
+    ...job.images.flatMap((f, i) => [{ type: 'text', text: `사진 ${i + 1}:` }, { type: 'image', source: { type: 'base64', media_type: f.type, data: f.data.toString('base64') } }]),
+    { type: 'text', text: job.prompt }] } }) + '\n' : job.prompt),
   event(j, st, out) {
     if (j.type === 'stream_event') {
       if (j.event.type === 'message_start' && st.text) out.push('\n\n');

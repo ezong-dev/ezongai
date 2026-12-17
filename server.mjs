@@ -18,6 +18,8 @@ const DATA_DIR = process.env.DATA_DIR || path.join(HERE, 'data');
 const ROUTE_MS = Number(process.env.ROUTE_MS || 15000);
 const CONTEXT_MESSAGES = 40;
 const CONTEXT_CHARS = 60000;
+const MAX_FILES = 4; // 한 번에 보내는 사진 수
+const PHOTO_ONLY = '(사진)'; // 글 없이 사진만 보냈을 때
 
 let PASSWORD = (process.env.APP_PASSWORD || '').trim();
 if (!PASSWORD) {
@@ -39,9 +41,11 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT, room TEXT NOT NULL, kind TEXT NOT NULL, author TEXT NOT NULL,
     text TEXT NOT NULL, status TEXT NOT NULL, meta TEXT NOT NULL, ts INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, msg INTEGER, type TEXT NOT NULL, data BLOB NOT NULL, ts INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS msg_room ON messages (room, id);
 `);
 const q = (sql) => db.prepare(sql);
+q('DELETE FROM files WHERE (msg IS NULL AND ts<?) OR (msg IS NOT NULL AND msg NOT IN (SELECT id FROM messages))').run(Date.now() - 86400e3); // 올리기만 하고 안 보낸 사진
 const kvGet = (k) => q('SELECT v FROM kv WHERE k=?').get(k)?.v;
 const kvSet = (k, v) => q('INSERT INTO kv VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, String(v));
 
@@ -129,6 +133,9 @@ function buildPrompt(bot, room, upToId) {
     size += m.text.length;
     picked.unshift(m);
   }
+  // 사진은 최근 대화에 있는 것 중 마지막 4장만 같이 준다.
+  const images = picked.slice(-12).filter((m) => m.kind === 'user').flatMap((m) => m.meta.files || []).slice(-MAX_FILES);
+  const shown = new Map(images.map((f, i) => [f, i + 1]));
   const turns = [];
   for (const m of picked) {
     const mine = m.kind === 'bot' && m.author === bot.id;
@@ -137,8 +144,10 @@ function buildPrompt(bot, room, upToId) {
     // 답장이면 무엇에 대한 말인지 같이 준다. 원문이 위 대화에 없을 때만 길게 넣는다.
     const to = m.meta.reply && getMsg(m.meta.reply.id);
     const quote = to && hideForAI(to.text).text.slice(0, picked.some((x) => x.id === to.id) ? 200 : 4000);
+    const pics = (m.kind === 'user' && m.meta.files || []).map((f) => shown.get(f)).filter(Boolean).map((n) => `사진 ${n}`).join(', ') || (m.kind === 'user' && m.meta.files ? '지난 사진' : '');
     const who = m.kind === 'bot' ? nameOf(m.author) : to ? `${m.author}, ${nameOf(to.author)}의 말 "${quote}"에 답장` : m.author;
-    const content = mine ? said : `[${who}] ${said}`;
+    const tag = pics ? `${who}, ${pics} 첨부` : who;
+    const content = mine ? said : `[${tag}] ${said}`;
     const last = turns.at(-1);
     if (last?.role === role) last.content += '\n\n' + content;
     else turns.push({ role, content });
@@ -158,7 +167,7 @@ function buildPrompt(bot, room, upToId) {
     `비밀번호, 인증번호, 주민등록번호, 카드·계좌번호를 채팅에 쓰라고 요구하지 마라. 그런 정보가 필요한 일이면 어느 공식 사이트나 앱의 어느 칸에 본인이 직접 입력하면 되는지 안내해라. "[… 가림]"은 일부러 가린 정보이니 무엇인지 묻거나 추측하지 마라.`,
     `오늘은 ${today()} (한국 시간)이다.`,
   ].join('\n');
-  return [{ role: 'system', content: system }, ...turns];
+  return { system, turns, images };
 }
 
 // 프로그램이 업데이트되면 다음 호출 전에 안전 확인을 다시 한다.
@@ -168,7 +177,7 @@ function ensureReady(p) {
   if (kvGet('ready:' + p.id) === stamp(p) && stamp(p)) return { ok: true };
   if (!checking.has(p.id)) {
     checking.set(p.id, check(p).then((r) => {
-      if (r.ok) { kvSet('ready:' + p.id, r.stamp); lastError.delete(p.id); } else { q('DELETE FROM kv WHERE k=?').run('ready:' + p.id); lastError.set(p.id, /not (logged|signed) in|log ?in|sign ?in|authenticat/i.test(r.error) ? '아직 로그인되지 않았어요.' : r.error); }
+      if (r.ok) { kvSet('ready:' + p.id, r.stamp); kvSet('img:' + p.id, r.images ? 1 : 0); lastError.delete(p.id); } else { q('DELETE FROM kv WHERE k=?').run('ready:' + p.id); lastError.set(p.id, /not (logged|signed) in|log ?in|sign ?in|authenticat/i.test(r.error) ? '아직 로그인되지 않았어요.' : r.error); }
       return r;
     }).finally(() => { checking.delete(p.id); pushState(); }));
     pushState();
@@ -206,9 +215,11 @@ setInterval(() => {
   }
 }, 1000).unref();
 
+// 사진용 안전 확인을 통과한 AI만 사진을 받는다.
+const canSee = (id) => kvGet('img:' + id) !== '0';
 async function callBot(bot, room, askId, upToId, why) {
   const p = provider(bot.provider);
-  const [system, ...turns] = buildPrompt(bot, room, upToId);
+  const { system, turns, images } = buildPrompt(bot, room, upToId);
   const m = addMessage(room.id, 'bot', bot.id, '', 'streaming', { ask: askId, ...(why && { why }) });
   const ctl = new AbortController();
   running.set(m.id, ctl);
@@ -224,10 +235,13 @@ async function callBot(bot, room, askId, upToId, why) {
     const c = await ensureReady(p);
     if (!c.ok) fail(c.login ? `${bot.name} 로그인이 필요해요. AI 친구에서 연결해 주세요. (${c.error})` : c.error);
     else {
+      const see = canSee(p.id);
+      const photos = see ? images.map((id) => q('SELECT type, data FROM files WHERE id=?').get(id)).filter(Boolean).map((f, i) => ({ name: `photo${i + 1}.${f.type.split('/')[1]}`, type: f.type, data: Buffer.from(f.data) })) : [];
+      if (images.length && !see) m.meta.note = `${bot.name}는 지금 사진을 볼 수 없어서 글만 보고 답했어요.`;
       const log = turns.map((t) => (t.role === 'assistant' ? `[${bot.name} (너)] ${t.content}` : t.content)).join('\n\n');
       const r = await run(p, {
-        system: system.content, search: bot.search, model: bot.model,
-        prompt: `단톡방의 최근 대화다.\n\n${log}\n\n---\n위 대화에서 ${bot.name}에게 온 마지막 요청에 ${bot.name}(으)로서 답해라. 답변만 써라.`,
+        system, search: bot.search, model: bot.model, images: photos,
+        prompt: `단톡방의 최근 대화다.\n\n${log}\n\n---\n위 대화에서 ${bot.name}에게 온 마지막 요청에 ${bot.name}(으)로서 답해라. 답변만 써라.${images.length && !see ? ' 사진은 너에게 보이지 않으니 내용을 지어내지 말고, 못 본다고 말해라.' : ''}`,
       }, (t) => { m.text += t; timer ??= setTimeout(flush, 70); }, ctl.signal);
       if (ctl.signal.aborted) m.status = 'stopped';
       else if (r.error) fail(r.error);
@@ -256,7 +270,8 @@ async function choose(room, ask) {
   });
   const recent = q("SELECT * FROM messages WHERE room=? AND id<=? AND kind!='system' AND text!='' ORDER BY id DESC LIMIT 6").all(room.id, ask.id).map(rowMsg).reverse()
     .map((m) => ({ who: m.kind === 'bot' ? m.author : '사용자', text: m.text }));
-  return route(recent, room.bots, judge);
+  const ids = ask.meta.files ? room.bots.filter(canSee) : room.bots;
+  return route(recent, ids.some((i) => !provider(i)?.manual) ? ids : room.bots, judge);
 }
 
 async function respond(room, ask) {
@@ -307,11 +322,11 @@ function handOff(bot, room, ask, why) {
   const prev = q("SELECT * FROM messages WHERE room=? AND kind='bot' AND id>? AND status='done' ORDER BY id").all(room.id, ask.id).map(rowMsg)
     .filter((m) => m.meta.ask === ask.id && m.text)
     .map((m) => `[${provider(m.author)?.name || m.author}] ${m.text}`).join('\n\n');
-  addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: ask.id, ...(why && { why }), request: request + about + (prev ? `\n\n참고:\n${prev}` : '') });
+  addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: ask.id, ...(ask.meta.files && { files: ask.meta.files }), ...(why && { why }), request: request + about + (prev ? `\n\n참고:\n${prev}` : '') });
 }
 
 /* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
-async function mailbox(req, key, send) {
+async function mailbox(req, key, send, res) {
   const ip = ipOf(req);
   if ((fails.get(ip) || 0) >= 10 || (fails.get('*') || 0) >= 200) throw new Bad(429, '잠시 뒤 다시 해 주세요.');
   const t = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1] || '';
@@ -326,7 +341,14 @@ async function mailbox(req, key, send) {
   if (key === 'GET /api/box') {
     const list = q("SELECT * FROM messages WHERE author=? AND status='waiting' ORDER BY id LIMIT 20").all(p.id).map(rowMsg);
     for (const m of list) if (!m.meta.taken) { m.meta.taken = Date.now(); saveMessage(m); } // 화면에 '가져갔어요'로 보인다
-    return send({ messages: list.map((m) => ({ id: m.id, text: hideForAI(m.meta.request).text, at: new Date(m.ts).toISOString() })) });
+    return send({ messages: list.map((m) => ({ id: m.id, text: hideForAI(m.meta.request).text, at: new Date(m.ts).toISOString(),
+      ...(m.meta.files && { images: m.meta.files.map((f) => `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}/api/box/files/${f}`), note: 'images는 첨부 사진이다. 같은 Authorization 헤더로 GET 하면 받을 수 있다.' }) })) });
+  }
+  const pic = /^GET \/api\/box\/files\/([0-9a-f]{32})$/.exec(key)?.[1];
+  if (pic) {
+    const f = q("SELECT * FROM messages WHERE author=? AND status='waiting'").all(p.id).map(rowMsg).some((m) => m.meta.files?.includes(pic)) && q('SELECT type, data FROM files WHERE id=?').get(pic);
+    if (!f) throw new Bad(404, '없는 사진이에요.');
+    return sendFile(res, f);
   }
   if (key === 'POST /api/box/reply') {
     const b = await readJson(req);
@@ -372,6 +394,9 @@ const clean = (v, max, what) => {
   if (s.length > max) throw new Bad(400, `${what}이(가) 너무 길어요 (최대 ${max}자).`);
   return s;
 };
+// 이름표가 아니라 파일 앞부분을 보고 사진인지 확인한다.
+const imageType = (b) => (b.subarray(0, 3).toString('hex') === 'ffd8ff' ? 'image/jpeg' : b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' ? 'image/png' : b.subarray(0, 4).toString() === 'RIFF' && b.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : '');
+const sendFile = (res, f) => { res.writeHead(200, { 'Content-Type': f.type, 'Cache-Control': 'private, max-age=31536000, immutable', 'Content-Disposition': 'inline' }); res.end(f.data); };
 async function readJson(req) {
   if (!/^application\/json/.test(req.headers['content-type'] || '')) throw new Bad(415, '잘못된 요청이에요.');
   const parts = [];
@@ -411,7 +436,7 @@ async function api(req, res, url) {
   }
   if (key === 'POST /api/logout') return send({}, 200, { 'Set-Cookie': `ez=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` });
 
-  if (url.pathname === '/api/box' || url.pathname === '/api/box/reply') return mailbox(req, key, send);
+  if (/^\/api\/box(\/|$)/.test(url.pathname)) return mailbox(req, key, send, res);
   if (!signedIn(req)) throw new Bad(401, '로그인이 필요해요.');
 
   if (key === 'GET /api/state') return send(publicState());
@@ -522,6 +547,7 @@ async function api(req, res, url) {
     if (req.method === 'DELETE') {
       if (getRooms().length === 1) throw new Bad(400, '마지막 방은 지울 수 없어요.');
       for (const [id, c] of running) if (getMsg(id)?.room === room.id) c.abort();
+      q('DELETE FROM files WHERE msg IN (SELECT id FROM messages WHERE room=?)').run(room.id);
       q('DELETE FROM messages WHERE room=?').run(room.id);
       q('DELETE FROM rooms WHERE id=?').run(room.id);
       pushState();
@@ -538,16 +564,37 @@ async function api(req, res, url) {
     }
     if (req.method === 'POST') {
       const b = await readJson(req);
-      const raw = clean(b.text, 20000, '메시지');
+      const files = Array.isArray(b.files) ? [...new Set(b.files.map(String))] : [];
+      if (files.length > MAX_FILES) throw new Bad(400, `사진은 한 번에 ${MAX_FILES}장까지 보낼 수 있어요.`);
+      if (files.some((f) => !q('SELECT 1 FROM files WHERE id=? AND msg IS NULL').get(f))) throw new Bad(400, '사진을 다시 골라 주세요.');
+      const raw = files.length && !String(b.text || '').trim() ? PHOTO_ONLY : clean(b.text, 20000, '메시지');
       const safe = hideSecrets(raw);
       const aiOnly = hideForAI(safe.text).found;
       const to = b.reply ? getMsg(Number(b.reply)) : null;
       if (b.reply && !(to?.room === room.id && to.kind === 'bot' && to.text)) throw new Bad(400, '답장할 메시지를 찾을 수 없어요.');
-      const msg = addMessage(room.id, 'user', '나', safe.text, 'done', { ...(to && { reply: { id: to.id, author: to.author, text: to.text.replace(/\s+/g, ' ').slice(0, 120) } }), ...(safe.found.length && { removed: safe.found }), ...(aiOnly.length && { hidden: aiOnly }) });
+      const msg = addMessage(room.id, 'user', '나', safe.text, 'done', { ...(files.length && { files }), ...(to && { reply: { id: to.id, author: to.author, text: to.text.replace(/\s+/g, ' ').slice(0, 120) } }), ...(safe.found.length && { removed: safe.found }), ...(aiOnly.length && { hidden: aiOnly }) });
+      for (const f of files) q('UPDATE files SET msg=? WHERE id=?').run(msg.id, f);
       send(msg);
       respond(room, msg).catch((e) => console.error(e));
       return;
     }
+  }
+  if (key === 'POST /api/files') {
+    if (!/^image\//.test(req.headers['content-type'] || '')) throw new Bad(415, '사진만 올릴 수 있어요.');
+    const parts = [];
+    let n = 0;
+    for await (const c of req) { n += c.length; if (n > 6e6) throw new Bad(413, '사진이 너무 커요.'); parts.push(c); }
+    const data = Buffer.concat(parts);
+    const type = imageType(data);
+    if (!type) throw new Bad(415, '사진만 올릴 수 있어요.');
+    const id = crypto.randomBytes(16).toString('hex');
+    q('INSERT INTO files VALUES (?,NULL,?,?,?)').run(id, type, data, Date.now());
+    return send({ id });
+  }
+  if ((m = /^\/api\/files\/([0-9a-f]{32})$/.exec(url.pathname)) && req.method === 'GET') {
+    const f = q('SELECT type, data FROM files WHERE id=?').get(m[1]);
+    if (!f) throw new Bad(404, '없는 사진이에요.');
+    return sendFile(res, f);
   }
   if ((m = /^\/api\/messages\/(\d+)\/(stop|answer)$/.exec(url.pathname)) && req.method === 'POST') {
     const b = await readJson(req);
@@ -577,7 +624,7 @@ function serveStatic(req, res, url) {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; img-src 'self' data:; connect-src 'self' https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; img-src 'self' data: blob:; connect-src 'self' https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   try {

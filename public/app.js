@@ -120,7 +120,8 @@ const clock = (ts) => {
 function render(m) {
   if (m.kind === 'system') return h('li', { className: 'sys' }, m.text);
   if (m.kind === 'user') {
-    const body = h('div', { className: 'body', innerHTML: mentionHtml(m.text) });
+    const body = h('div', { className: 'body', innerHTML: m.meta.files && m.text === '(사진)' ? '' : mentionHtml(m.text) });
+    if (m.meta.files) body.prepend(photos(m.meta.files));
     if (m.meta.reply) body.prepend(h('button', { type: 'button', className: 'quote', onclick: () => jumpTo(m.meta.reply.id) }, h('b', {}, `${bot(m.meta.reply.author).name}에게 답장`), h('span', {}, plain(m.meta.reply.text))));
     const notes = [];
     if (m.meta.removed) notes.push(`${m.meta.removed.join(', ')}: 지우고 보냈어요. 필요한 사이트나 앱에 직접 입력해 주세요.`);
@@ -138,10 +139,11 @@ function render(m) {
       h('button', { className: 'primary', onclick: guard(() => api('POST', `/messages/${m.id}/answer`, { text: ta.value })) }, '답 올리기'));
     const req = h('div', { className: 'req' }, m.meta.request);
     const c = S.catalog.find((x) => x.id === b.id);
+    const pics = m.meta.files ? h('p', { className: 'wait' }, `첨부 사진 ${m.meta.files.length}장은 위 메시지에서 길게 누르거나 저장해서 ${b.name} 앱에 같이 보내세요.`) : null;
     if (c?.box) {
       body.append(h('p', {}, m.meta.taken ? `${b.name} 앱이 ${clock(m.meta.taken).textContent}에 요청을 가져갔어요. 끝나면 답이 올라와요.` : c.boxSeen ? `${b.name} 앱이 다음에 확인하러 올 때 가져가요. 답은 자동으로 올라와요.` : `${b.name} 앱이 아직 한 번도 확인하러 오지 않았어요. AI 친구에서 연결 문장을 다시 보내 주세요.`),
-        h('details', {}, h('summary', {}, '직접 옮기기'), req, ta, acts));
-    } else body.append(h('p', {}, `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`), req, ta, acts);
+        h('details', {}, h('summary', {}, '직접 옮기기'), pics, req, ta, acts));
+    } else body.append(h('p', {}, `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`), pics, req, ta, acts);
   } else {
     body.classList.add('md');
     if (m.text) body.innerHTML = markdown(m.text);
@@ -156,6 +158,10 @@ function render(m) {
   }
   return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts), m.meta.why ? h('span', { className: 'why' }, `${m.meta.why} 담당으로 고름`) : null), body, foot));
 }
+const photos = (ids) => h('div', { className: 'photos' }, ...ids.map((id, i) => h('button', { type: 'button', ariaLabel: `사진 ${i + 1} 크게 보기`, onclick: () => showPhoto(id) }, h('img', { src: `/api/files/${id}`, alt: `첨부한 사진 ${i + 1}`, onload: () => { if (wasEnd) toEnd(); } }))));
+const photoDlg = $('#photoDlg');
+function showPhoto(id) { $('img', photoDlg).src = `/api/files/${id}`; photoDlg.showModal(); }
+photoDlg.onclick = () => photoDlg.close();
 const plain = (t) => t.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim();
 function jumpTo(id) {
   const n = nodes.get(id);
@@ -167,7 +173,8 @@ function jumpTo(id) {
 const log = $('#log');
 const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
 const toEnd = () => { log.scrollTop = log.scrollHeight; $('#jump').hidden = true; };
-log.addEventListener('scroll', () => { if (atEnd()) $('#jump').hidden = true; }, { passive: true });
+let wasEnd = true; // 사진이 늦게 떠도 맨 아래에 머물게
+log.addEventListener('scroll', () => { wasEnd = atEnd(); if (wasEnd) $('#jump').hidden = true; }, { passive: true });
 $('#jump').onclick = toEnd;
 
 function put(m) {
@@ -253,6 +260,8 @@ function openRoom(id) {
   delete unread[id];
   store.set('room', id);
   setReply(null);
+  shots = [];
+  paintShots();
   input.value = store.get('draft:' + id) || '';
   grow();
   paintState();
@@ -319,18 +328,69 @@ function setReply(m) {
   input.focus();
 }
 $('#replyOff').onclick = () => { setReply(null); input.focus(); };
+/* ---------- 사진 ---------- */
+const MAX_SHOTS = 4;
+let shots = []; // {id, url}
+let loading = 0;
+function paintShots() {
+  $('#shots').hidden = !shots.length && !loading;
+  $('#shots').replaceChildren(...shots.map((s, i) => h('div', {}, h('img', { src: s.url, alt: `보낼 사진 ${i + 1}` }), h('button', { type: 'button', ariaLabel: `사진 ${i + 1} 빼기`, onclick: () => { shots.splice(i, 1); paintShots(); } }, '×'))),
+    h('p', {}, loading ? '사진을 올리고 있어요…' : '사진 속 개인정보는 자동으로 가려지지 않아요.'));
+}
+// 크기를 줄이고 다시 저장한다. 그러면 사진에 숨은 위치 정보도 지워진다.
+async function shrink(file) {
+  const img = new Image();
+  const src = URL.createObjectURL(file);
+  try {
+    img.src = src;
+    await img.decode().catch(() => { throw new Error('이 사진은 열 수 없어요. JPG나 PNG로 바꿔서 올려 주세요.'); });
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = h('canvas', { width: Math.max(1, Math.round(img.naturalWidth * k)), height: Math.max(1, Math.round(img.naturalHeight * k)) });
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff';
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    return { blob: await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.88)), url: c.toDataURL('image/jpeg', 0.6) };
+  } finally { URL.revokeObjectURL(src); }
+}
+async function addPhotos(files) {
+  const list = [...files].filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
+  if (!list.length) return;
+  const room0 = roomId;
+  if (shots.length + loading + list.length > MAX_SHOTS) toast(`사진은 한 번에 ${MAX_SHOTS}장까지 보낼 수 있어요.`);
+  for (const f of list.slice(0, Math.max(0, MAX_SHOTS - shots.length - loading))) {
+    loading++;
+    paintShots();
+    try {
+      const { blob, url } = await shrink(f);
+      const r = await fetch('/api/files', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || '사진을 올리지 못했어요.');
+      if (room0 === roomId) shots.push({ id: j.id, url });
+    } catch (e) { toast(e.message); } finally { loading--; paintShots(); }
+  }
+  input.focus();
+}
+$('#attach').onclick = () => $('#file').click();
+$('#file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; addPhotos(f); };
+input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addPhotos(e.clipboardData.files); } });
+$('#chat').addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#chat').classList.add('drop'); } });
+$('#chat').addEventListener('dragleave', (e) => { if (!$('#chat').contains(e.relatedTarget)) $('#chat').classList.remove('drop'); });
+$('#chat').addEventListener('drop', (e) => { e.preventDefault(); $('#chat').classList.remove('drop'); addPhotos(e.dataTransfer.files); });
+
 let sending = false;
 $('#composer').onsubmit = guard(async (e) => {
   e.preventDefault();
   const text = input.value.trim();
-  if (!text || sending) return;
+  if (loading) return toast('사진을 올리고 있어요. 잠시만요.');
+  if ((!text && !shots.length) || sending) return;
   sending = true;
   $('#send').disabled = true;
   const target = roomId;
   try {
-    await api('POST', `/rooms/${target}/messages`, { text, reply: reply?.id });
+    await api('POST', `/rooms/${target}/messages`, { text, reply: reply?.id, files: shots.map((x) => x.id) });
     store.set('draft:' + target, '');
-    if (target === roomId) { input.value = ''; setReply(null); grow(); closePicker(); }
+    if (target === roomId) { input.value = ''; setReply(null); shots = []; paintShots(); grow(); closePicker(); }
   } finally { sending = false; $('#send').disabled = false; }
 });
 
