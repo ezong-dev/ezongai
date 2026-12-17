@@ -88,7 +88,7 @@ const pushState = () => broadcast('state', publicState());
 const isReady = (id) => !!kvGet('ready:' + id);
 const publicState = () => ({
   bots: getBots(), rooms: getRooms(),
-  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: boxSeen.get(p.id) })),
+  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: Number(kvGet('boxseen:' + p.id)) || 0 })),
 });
 
 /* ---------- 멘션 ---------- */
@@ -298,7 +298,6 @@ function handOff(bot, room, ask, why) {
 }
 
 /* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
-const boxSeen = new Map();
 async function mailbox(req, key, send) {
   const ip = ipOf(req);
   if ((fails.get(ip) || 0) >= 10 || (fails.get('*') || 0) >= 200) throw new Bad(429, '잠시 뒤 다시 해 주세요.');
@@ -309,11 +308,11 @@ async function mailbox(req, key, send) {
     fails.set('*', (fails.get('*') || 0) + 1);
     throw new Bad(401, '열쇠가 맞지 않아요.');
   }
-  const first = !boxSeen.has(p.id);
-  boxSeen.set(p.id, Date.now());
-  if (first) pushState();
+  kvSet('boxseen:' + p.id, Date.now());
+  pushState();
   if (key === 'GET /api/box') {
     const list = q("SELECT * FROM messages WHERE author=? AND status='waiting' ORDER BY id LIMIT 20").all(p.id).map(rowMsg);
+    for (const m of list) if (!m.meta.taken) { m.meta.taken = Date.now(); saveMessage(m); } // 화면에 '가져갔어요'로 보인다
     return send({ messages: list.map((m) => ({ id: m.id, text: hideForAI(m.meta.request).text, at: new Date(m.ts).toISOString() })) });
   }
   if (key === 'POST /api/box/reply') {
@@ -439,7 +438,7 @@ async function api(req, res, url) {
   if ((m = /^\/api\/providers\/(\w+)\/box$/.exec(url.pathname)) && (req.method === 'POST' || req.method === 'DELETE')) {
     const p = provider(m[1]);
     if (!p?.manual) throw new Bad(404, '없는 AI예요.');
-    boxSeen.delete(p.id);
+    q('DELETE FROM kv WHERE k=?').run('boxseen:' + p.id);
     let token;
     if (req.method === 'POST') {
       await readJson(req);
@@ -483,6 +482,7 @@ async function api(req, res, url) {
     }
     if (req.method === 'DELETE') {
       q('DELETE FROM kv WHERE k=?').run('box:' + bot.id);
+      q('DELETE FROM kv WHERE k=?').run('boxseen:' + bot.id);
       removeFriend(bot.id);
       return send({});
     }

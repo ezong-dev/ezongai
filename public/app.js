@@ -133,10 +133,14 @@ function render(m) {
   if (m.status === 'waiting') {
     body.classList.add('hand');
     const ta = h('textarea', { placeholder: `${b.name} 앱에서 받은 답을 붙여 넣으세요`, ariaLabel: `${b.name}의 답` });
-    body.append(h('p', {}, S.catalog.find((c) => c.id === b.id)?.box ? `${b.name} 앱이 요청을 확인하면 답이 자동으로 올라와요. 급하면 앱에서 “단톡방 확인해”라고 말하세요.` : `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`),
-      h('div', { className: 'req' }, m.meta.request), ta,
-      h('div', { className: 'acts' }, h('button', { className: 'text', onclick: () => copy(m.meta.request, `복사했어요. ${b.name} 앱에 붙여 넣으세요.`) }, '요청 복사'),
-        h('button', { className: 'primary', onclick: guard(() => api('POST', `/messages/${m.id}/answer`, { text: ta.value })) }, '답 올리기')));
+    const acts = h('div', { className: 'acts' }, h('button', { className: 'text', onclick: () => copy(m.meta.request, `복사했어요. ${b.name} 앱에 붙여 넣으세요.`) }, '요청 복사'),
+      h('button', { className: 'primary', onclick: guard(() => api('POST', `/messages/${m.id}/answer`, { text: ta.value })) }, '답 올리기'));
+    const req = h('div', { className: 'req' }, m.meta.request);
+    const c = S.catalog.find((x) => x.id === b.id);
+    if (c?.box) {
+      body.append(h('p', {}, m.meta.taken ? `${b.name} 앱이 ${clock(m.meta.taken).textContent}에 요청을 가져갔어요. 끝나면 답이 올라와요.` : c.boxSeen ? `${b.name} 앱이 다음에 확인하러 올 때 가져가요. 답은 자동으로 올라와요.` : `${b.name} 앱이 아직 한 번도 확인하러 오지 않았어요. AI 친구에서 연결 문장을 다시 보내 주세요.`),
+        h('details', {}, h('summary', {}, '직접 옮기기'), req, ta, acts));
+    } else body.append(h('p', {}, `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`), req, ta, acts);
   } else {
     body.classList.add('md');
     if (m.text) body.innerHTML = markdown(m.text);
@@ -373,9 +377,12 @@ async function makeBox(c) {
     c.secretPrompt ? '열쇠: 보안 입력창을 띄우면 내가 직접 넣을게. 채팅으로 묻지 마.' : `열쇠: ${token} (다른 사람이나 다른 서비스에 알려 주지 마)`,
     '1. 위 주소에 “Authorization: Bearer 열쇠” 헤더를 넣어 GET으로 요청하면 messages 목록이 와. 항목마다 id와 text가 있어. text가 내가 단톡방에서 너에게 부탁한 일이야.',
     `2. 일을 마치면 ${u}/reply 에 같은 헤더로 {"id": 번호, "text": "답"} JSON을 POST로 보내. 그러면 단톡방에 네 답이 올라가.`,
-    '3. 5분마다 새 요청이 있는지 확인해. 내가 “단톡방 확인해”라고 하면 바로 확인해.',
+    c.secretPrompt
+      ? '3. 5분마다 자동으로 확인하는 예약 작업을 지금 등록해. 확인 자체는 네 컴퓨터의 스크립트(cron)로 하고, 새 요청이 있을 때만 네가 나서서 처리해. 새 요청이 없으면 나에게 알리지 마.'
+      : '3. 매일 오전 8시부터 밤 11시까지 30분마다 이 주소를 확인하는 반복 예약 작업을 지금 등록해. 새 요청이 있으면 처리해서 답을 올리고, 없으면 아무것도 하지 말고 나에게 알리지도 마.',
+    '내가 “단톡방 확인해”라고 하면 바로 확인해.',
     '4. 결제, 예약 확정, 전화, 메시지 보내기처럼 되돌리기 어려운 일은 하기 전에 이 앱에서 나에게 먼저 물어봐.',
-    '지금 한 번 확인해 보고, 연결됐는지 알려 줘.'].join('\n') };
+    '지금 한 번 확인해 보고, 연결됐는지와 예약 작업이 등록됐는지 알려 줘.'].join('\n') };
 }
 async function checkFriend(c, add) {
   busy = c.id;
@@ -394,7 +401,7 @@ function paintFriends() {
     const button = (t, fn, cls = 'text') => h('button', { type: 'button', className: cls, disabled: !!busy || c.connecting, onclick: act(fn) }, t);
     const copyBtn = (text, done, label = '복사') => h('button', { type: 'button', className: 'text', onclick: () => copy(text, done) }, label);
     if (c.manual && boxText?.id === c.id) {
-      more.push(h('ol', { className: 'steps' }, h('li', {}, '아래 연결 문장을 복사해 ', c.name, ' 앱에 보내세요.'), c.secretPrompt ? h('li', {}, `${c.name}가 보안 입력창을 띄우면 열쇠를 넣으세요. 채팅에는 쓰지 마세요.`) : h('li', {}, `열쇠가 들어 있으니 ${c.name} 말고 다른 곳에는 보내지 마세요.`), h('li', {}, `${c.name}가 확인하면 여기가 ‘연결됨’으로 바뀌어요.`)),
+      more.push(h('ol', { className: 'steps' }, h('li', {}, '아래 연결 문장을 복사해 ', c.name, ' 앱에 보내세요.'), c.secretPrompt ? h('li', {}, `${c.name} 앱이 보안 입력창을 띄우면 열쇠를 넣으세요. 채팅에는 쓰지 마세요.`) : h('li', {}, `열쇠가 들어 있으니 ${c.name} 말고 다른 곳에는 보내지 마세요.`), h('li', {}, `${c.name} 앱이 확인하면 여기가 ‘연결됨’으로 바뀌어요.`)),
         h('div', { className: 'acts' }, copyBtn(boxText.text, `복사했어요. ${c.name} 앱에 보내세요.`, '연결 문장 복사'), c.secretPrompt ? copyBtn(boxText.token, '열쇠를 복사했어요. 보안 입력창에만 넣으세요.', '열쇠 복사') : null));
     } else if (c.manual && !c.box) more.push(h('p', {}, f ? '지금은 요청과 답을 손으로 옮겨요. 연결하면 앱이 직접 가져가고 답을 올려요.' : '앱이 요청을 직접 가져가고 답을 올려요. 답은 몇 분 걸려요.'));
     else if (c.manual) more.push(h('p', {}, c.boxSeen ? `마지막 확인: ${new Date(c.boxSeen).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : `아직 ${c.name} 앱이 확인하러 오지 않았어요. 앱에서 “단톡방 확인해”라고 해 보세요.`));

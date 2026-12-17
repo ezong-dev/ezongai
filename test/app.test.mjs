@@ -141,6 +141,7 @@ test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
   await call('POST', '/rooms/main/messages', { text: '@뮤즈 내일 일정 알려줘' });
   const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text === '내일 일정 알려줘'));
+  assert.ok((await msgs()).find((x) => x.id === m.id).meta.taken);
   assert.equal((await box('GET', '', 'wrong')).code, 401);
   assert.equal((await box('GET', '', '')).code, 401);
   assert.ok(!(await box('GET', '', other)).body.messages.some((x) => x.id === m.id));
