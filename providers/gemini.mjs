@@ -1,6 +1,7 @@
 import path from 'node:path';
 // 제미나이: 공식 프로그램 Antigravity CLI(agy)를 내 구독 계정으로 실행한다.
-const SETTINGS = { agentMode: 'default', toolPermission: 'request-review', permissions: { allow: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)', 'mcp(*)'] } };
+// agentMode ''는 '하나씩 허락받기'. 비워 두지 않으면 자동 허용(auto)이 기본값이다.
+const SETTINGS = { agentMode: '', toolPermission: 'request-review', permissions: { allow: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)', 'mcp(*)'] } };
 export default {
   id: 'gemini', name: '제미나이', aliases: ['제미니', 'gemini'], company: 'Google', color: 'blue', role: '생활 질문, 검색, 추천, 잡담 담당.',
   bin: 'agy', binEnv: 'AGY_PATH', loginCommand: 'ezongai login gemini', logout: ['logout'],
