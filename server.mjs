@@ -134,7 +134,11 @@ function buildPrompt(bot, room, upToId) {
     const mine = m.kind === 'bot' && m.author === bot.id;
     const role = mine ? 'assistant' : 'user';
     const said = hideForAI(m.text).text;
-    const content = mine ? said : `[${m.kind === 'bot' ? nameOf(m.author) : m.author}] ${said}`;
+    // 답장이면 무엇에 대한 말인지 같이 준다. 원문이 위 대화에 없을 때만 길게 넣는다.
+    const to = m.meta.reply && getMsg(m.meta.reply.id);
+    const quote = to && hideForAI(to.text).text.slice(0, picked.some((x) => x.id === to.id) ? 200 : 4000);
+    const who = m.kind === 'bot' ? nameOf(m.author) : to ? `${m.author}, ${nameOf(to.author)}의 말 "${quote}"에 답장` : m.author;
+    const content = mine ? said : `[${who}] ${said}`;
     const last = turns.at(-1);
     if (last?.role === role) last.content += '\n\n' + content;
     else turns.push({ role, content });
@@ -260,7 +264,10 @@ async function respond(room, ask) {
   const { ids, all } = parseMentions(ask.text, bots);
   const inRoom = (id) => room.bots.includes(id);
   let why;
-  if (!ids.length && !all) {
+  // 답장은 이름을 안 써도 그 말을 한 AI에게 간다.
+  const to = ask.meta.reply?.author;
+  if (!ids.length && !all && bots.some((b) => b.id === to)) ids.push(to);
+  else if (!ids.length && !all) {
     if (room.lead === 'auto' && room.bots.length) {
       broadcast('routing', { room: room.id, on: true });
       const got = await choose(room, ask).catch(() => null);
@@ -295,10 +302,12 @@ function handOff(bot, room, ask, why) {
   const bots = getBots();
   const re = new RegExp(`^\\s*@(${[bot.name, ...bot.aliases].map(esc).join('|')})\\s*`, 'i');
   const request = ask.text.replace(re, '').replace(/(?<![A-Za-z0-9._])@/g, '').trim() || ask.text;
+  const to = ask.meta.reply && getMsg(ask.meta.reply.id);
+  const about = to ? `\n\n이 말에 대한 답장이야:\n[${provider(to.author)?.name || to.author}] ${to.text.slice(0, 4000)}` : '';
   const prev = q("SELECT * FROM messages WHERE room=? AND kind='bot' AND id>? AND status='done' ORDER BY id").all(room.id, ask.id).map(rowMsg)
     .filter((m) => m.meta.ask === ask.id && m.text)
     .map((m) => `[${provider(m.author)?.name || m.author}] ${m.text}`).join('\n\n');
-  addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: ask.id, ...(why && { why }), request: prev ? `${request}\n\n참고:\n${prev}` : request });
+  addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: ask.id, ...(why && { why }), request: request + about + (prev ? `\n\n참고:\n${prev}` : '') });
 }
 
 /* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
@@ -532,7 +541,9 @@ async function api(req, res, url) {
       const raw = clean(b.text, 20000, '메시지');
       const safe = hideSecrets(raw);
       const aiOnly = hideForAI(safe.text).found;
-      const msg = addMessage(room.id, 'user', '나', safe.text, 'done', { ...(safe.found.length && { removed: safe.found }), ...(aiOnly.length && { hidden: aiOnly }) });
+      const to = b.reply ? getMsg(Number(b.reply)) : null;
+      if (b.reply && !(to?.room === room.id && to.kind === 'bot' && to.text)) throw new Bad(400, '답장할 메시지를 찾을 수 없어요.');
+      const msg = addMessage(room.id, 'user', '나', safe.text, 'done', { ...(to && { reply: { id: to.id, author: to.author, text: to.text.replace(/\s+/g, ' ').slice(0, 120) } }), ...(safe.found.length && { removed: safe.found }), ...(aiOnly.length && { hidden: aiOnly }) });
       send(msg);
       respond(room, msg).catch((e) => console.error(e));
       return;

@@ -168,6 +168,25 @@ test('@모두에는 뮤즈와 피클이 답하지 않는다', async () => {
   assert.equal((await got()).length, 2);
   await call('PATCH', '/rooms/main', { bots });
 });
+test('답장은 이름을 안 써도 그 말을 한 AI에게 간다', async () => {
+  const send = (text, reply) => call('POST', '/rooms/main/messages', { text, reply });
+  const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot');
+  const gpt = (await msgs()).findLast((m) => m.author === 'gpt' && m.status === 'done');
+  const a = (await send('그건 왜 그래?', gpt.id)).body;
+  assert.equal(a.meta.reply.author, 'gpt');
+  await until(async () => { const l = await after(a.id); return l.length === 1 && l[0].author === 'gpt' && l[0].status === 'done'; });
+  // 다른 이름을 부르면 그 AI에게, 무엇에 대한 말인지와 함께 간다
+  const b = (await send('@제미나이 이거 맞아?', gpt.id)).body;
+  await until(async () => { const l = await after(b.id); return l.length === 1 && l[0].author === 'gemini' && l[0].status === 'done'; });
+  assert.match(calls().at(-1).m, /\[나, 챗GPT의 말 "챗GPT의 답"에 답장\] @제미나이 이거 맞아\?/);
+  // 비서에게 답장하면 원문이 요청에 들어간다
+  const muse = (await msgs()).find((m) => m.author === 'muse' && m.status === 'done');
+  const c = (await send('그럼 11시로 바꿔줘', muse.id)).body;
+  const w = await until(async () => (await after(c.id)).find((m) => m.author === 'muse'));
+  assert.match(w.meta.request, /^그럼 11시로 바꿔줘[\s\S]*답장이야:[\s\S]*10시 회의/);
+  assert.equal((await send('x', c.id)).code, 400);
+  assert.equal((await send('x', 999999)).code, 400);
+});
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
 });

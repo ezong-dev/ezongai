@@ -51,6 +51,10 @@ label{display:grid;gap:4px;font-size:14px;font-weight:600}label input,label sele
 .mine{display:flex;flex-direction:row-reverse;align-items:flex-end;gap:8px}
 .mine .body{background:var(--mine);color:var(--mine-ink);border-radius:14px 4px 14px 14px;max-width:min(84%,560px);white-space:pre-wrap}
 .human .body{white-space:pre-wrap}
+.quote{display:grid;width:100%;text-align:left;border-left:3px solid currentColor;padding:2px 0 2px 8px;margin-bottom:6px;font-size:14px;line-height:1.4;opacity:.85;color:inherit;border-radius:0}
+.quote span,#replyTo span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replyBar{display:flex;align-items:center;gap:8px;margin-bottom:8px}#replyBar[hidden]{display:none}#replyTo{flex:1;min-width:0;display:grid;border-left:3px solid var(--act);padding-left:10px;font-size:14px;line-height:1.4}#replyTo span{color:var(--soft)}
+.flash .body{outline:2px solid var(--act)}
 .safe{margin:4px 0 0;color:var(--soft);font-size:14px;line-height:1.5}.mine{flex-wrap:wrap}.mine .safe{flex-basis:100%;text-align:right}
 .sys{text-align:center;color:var(--soft);font-size:14px}
 .at{font-weight:700}

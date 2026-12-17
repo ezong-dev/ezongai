@@ -121,6 +121,7 @@ function render(m) {
   if (m.kind === 'system') return h('li', { className: 'sys' }, m.text);
   if (m.kind === 'user') {
     const body = h('div', { className: 'body', innerHTML: mentionHtml(m.text) });
+    if (m.meta.reply) body.prepend(h('button', { type: 'button', className: 'quote', onclick: () => jumpTo(m.meta.reply.id) }, h('b', {}, `${bot(m.meta.reply.author).name}에게 답장`), h('span', {}, plain(m.meta.reply.text))));
     const notes = [];
     if (m.meta.removed) notes.push(`${m.meta.removed.join(', ')}: 지우고 보냈어요. 필요한 사이트나 앱에 직접 입력해 주세요.`);
     if (m.meta.hidden) notes.push(`${m.meta.hidden.join(', ')}: 여기에만 보이고 AI에게는 가려져요.`);
@@ -150,10 +151,18 @@ function render(m) {
     if (m.meta.note) body.append(h('p', { className: 'wait' }, m.meta.note));
     if (m.meta.links?.length) body.append(h('ul', { className: 'links' }, ...m.meta.links.map((l) => h('li', {}, h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.title)))));
     if (m.status === 'streaming') foot.append(h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/stop`, {})) }, '중지'));
-    else if (m.text) foot.append(h('button', { className: 'text', onclick: () => copy(m.text, '답변을 복사했어요.') }, '복사'));
+    else if (m.text) foot.append(h('button', { className: 'text', onclick: () => setReply(m) }, '답장'), h('button', { className: 'text', onclick: () => copy(m.text, '답변을 복사했어요.') }, '복사'));
     if (m.meta.pasted) foot.append('직접 옮긴 답');
   }
   return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts), m.meta.why ? h('span', { className: 'why' }, `${m.meta.why} 담당으로 고름`) : null), body, foot));
+}
+const plain = (t) => t.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ').trim();
+function jumpTo(id) {
+  const n = nodes.get(id);
+  if (!n) return toast('더 위에 있는 메시지예요. ‘이전 대화 보기’를 눌러 주세요.');
+  n.scrollIntoView({ block: 'center' });
+  n.classList.add('flash');
+  setTimeout(() => n.classList.remove('flash'), 1200);
 }
 const log = $('#log');
 const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
@@ -243,6 +252,7 @@ function openRoom(id) {
   roomId = id;
   delete unread[id];
   store.set('room', id);
+  setReply(null);
   input.value = store.get('draft:' + id) || '';
   grow();
   paintState();
@@ -251,7 +261,7 @@ function openRoom(id) {
 const drawer = (on) => { $('#side').classList.toggle('open', on); $('#shade').hidden = !on; };
 $('#menu').onclick = () => drawer(true);
 $('#shade').onclick = () => drawer(false);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { drawer(false); closePicker(); } });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (pick) closePicker(); else if (!document.querySelector('dialog[open]')) setReply(null); drawer(false); } });
 
 /* ---------- 입력창 ---------- */
 const input = $('#input');
@@ -300,6 +310,15 @@ input.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); $('#composer').requestSubmit(); }
 });
+let reply = null; // 답장할 메시지
+function setReply(m) {
+  reply = m;
+  $('#replyBar').hidden = !m;
+  if (!m) return;
+  $('#replyTo').replaceChildren(h('b', {}, `${bot(m.author).name}에게 답장`), h('span', {}, plain(m.text).slice(0, 120)));
+  input.focus();
+}
+$('#replyOff').onclick = () => { setReply(null); input.focus(); };
 let sending = false;
 $('#composer').onsubmit = guard(async (e) => {
   e.preventDefault();
@@ -309,9 +328,9 @@ $('#composer').onsubmit = guard(async (e) => {
   $('#send').disabled = true;
   const target = roomId;
   try {
-    await api('POST', `/rooms/${target}/messages`, { text });
+    await api('POST', `/rooms/${target}/messages`, { text, reply: reply?.id });
     store.set('draft:' + target, '');
-    if (target === roomId) { input.value = ''; grow(); closePicker(); }
+    if (target === roomId) { input.value = ''; setReply(null); grow(); closePicker(); }
   } finally { sending = false; $('#send').disabled = false; }
 });
 
