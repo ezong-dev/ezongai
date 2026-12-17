@@ -51,7 +51,9 @@ const SIGN_KEY = crypto.createHash('sha256').update(kvGet('secret') + '\0' + PAS
 
 try { db.exec("ALTER TABLE rooms ADD COLUMN lead TEXT NOT NULL DEFAULT 'auto'"); } catch { /* 이미 있음 */ }
 // lead: 이름을 안 불렀을 때 답할 AI. auto는 내용을 보고 고르고, 빈 값은 메모로만 남긴다.
-if (!q('SELECT 1 FROM rooms').get()) q('INSERT INTO rooms VALUES (?,?,?,?,?)').run('main', '우리 단톡방', '[]', Date.now(), 'auto');
+const ROOM_NAME = '이종 AI단톡방';
+if (!q('SELECT 1 FROM rooms').get()) q('INSERT INTO rooms VALUES (?,?,?,?,?)').run('main', ROOM_NAME, '[]', Date.now(), 'auto');
+q("UPDATE rooms SET name=? WHERE id='main' AND name='우리 단톡방'").run(ROOM_NAME); // 예전 기본 이름만 바꾼다
 // 답변 도중 서버가 꺼졌던 메시지 정리
 q("UPDATE messages SET status='error', meta=json_set(meta,'$.error','서버가 다시 시작되어 답변이 끊겼어요.') WHERE status='streaming'").run();
 
