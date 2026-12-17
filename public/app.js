@@ -29,7 +29,7 @@ async function api(method, path, body) {
   return j;
 }
 let toastT;
-function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2600); }
+function toast(t) { const el = $('#toast'); el.textContent = t; if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); /* 열린 창보다 위에 보이게 */ el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 2600); }
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 async function copy(text, done) {
   try { await navigator.clipboard.writeText(text); toast(done); } catch { toast('복사하지 못했어요. 길게 눌러 직접 복사해 주세요.'); }
@@ -345,6 +345,7 @@ for (const b of document.querySelectorAll('dialog .cancel')) b.onclick = () => b
 /* ---------- AI 친구 ---------- */
 const friendDlg = $('#friendDlg');
 let busy = null; // 연결 중인 AI
+let guide = null; // 로그인 순서를 펼쳐 보여 줄 AI
 function openFriends() { $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
 const act = (fn) => dlgGuard(friendDlg, async () => { $('.err', friendDlg).hidden = true; try { await fn(); } finally { await refresh(); paintFriends(); } });
 const addFriend = (c) => api('POST', '/friends', { provider: c.id, room: roomId });
@@ -353,7 +354,7 @@ async function checkFriend(c, add) {
   paintFriends();
   try {
     const r = await api('POST', `/providers/${c.id}/check`, {});
-    if (r.ok) { if (add && !(await api('GET', '/state')).bots.some((b) => b.id === c.id)) await addFriend(c); toast(`${c.name} 연결됐어요.`); }
+    if (r.ok) { if (add && !(await api('GET', '/state')).bots.some((b) => b.id === c.id)) await addFriend(c); toast(`${c.name} 연결됐어요.`); } else { guide = c.id; toast(r.login ? `${c.name} 로그인이 먼저 필요해요. 아래 순서대로 해 주세요.` : `${c.name}를 연결하지 못했어요.`); }
   } finally { busy = null; }
 }
 function paintFriends() {
@@ -369,7 +370,9 @@ function paintFriends() {
     else if (!c.manual && !c.ready) {
       more.push(h('p', {}, c.error || '처음 한 번만 내 구독 계정으로 로그인하면 돼요.'),
         h('div', { className: 'cmd' }, h('code', {}, `sudo ${c.loginCommand}`), h('button', { type: 'button', className: 'text', onclick: () => copy(`sudo ${c.loginCommand}`, '복사했어요. 서버 화면에 붙여 넣으세요.') }, '복사')),
-        h('p', {}, '서버 화면에서 위 명령어로 로그인하면 여기는 자동으로 연결돼요.'));
+        guide === c.id
+          ? h('ol', { className: 'steps' }, ...['위의 ‘복사’를 누르세요.', '서버 화면(MobaXterm)에 붙여 넣고 Enter를 누르세요.', '나온 주소를 열어 내 구독 계정으로 로그인하고 승인하세요.', '코드가 나오면 서버 화면에 붙여 넣고 Enter를 누르세요.', '이 화면은 그대로 두세요. 1분쯤 뒤 자동으로 연결돼요.'].map((t) => h('li', {}, t)))
+          : h('p', {}, '서버 화면에서 위 명령어로 로그인하면 여기는 자동으로 연결돼요.'));
     }
     if (f) {
       if (!c.manual) {
