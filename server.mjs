@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { hideSecrets, hideForAI } from './privacy.mjs';
 import { PROVIDERS, provider } from './providers/index.mjs';
 import { LABEL, route } from './router.mjs';
-import { check, findBin, killAll, run, stamp, logout } from './runner.mjs';
+import { check, findBin, killAll, run, stamp, deviceLogin, logout } from './runner.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -88,7 +88,7 @@ const pushState = () => broadcast('state', publicState());
 const isReady = (id) => !!kvGet('ready:' + id);
 const publicState = () => ({
   bots: getBots(), rooms: getRooms(),
-  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id) })),
+  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: boxSeen.get(p.id) })),
 });
 
 /* ---------- 멘션 ---------- */
@@ -297,6 +297,42 @@ function handOff(bot, room, ask, why) {
   addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: ask.id, ...(why && { why }), request: prev ? `${request}\n\n참고:\n${prev}` : request });
 }
 
+/* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
+const boxSeen = new Map();
+async function mailbox(req, key, send) {
+  const ip = ipOf(req);
+  if ((fails.get(ip) || 0) >= 10 || (fails.get('*') || 0) >= 200) throw new Bad(429, '잠시 뒤 다시 해 주세요.');
+  const t = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1] || '';
+  const p = PROVIDERS.find((x) => { const k = x.manual && kvGet('box:' + x.id); return k && crypto.timingSafeEqual(sha(k), sha(t)); });
+  if (!p) {
+    fails.set(ip, (fails.get(ip) || 0) + 1);
+    fails.set('*', (fails.get('*') || 0) + 1);
+    throw new Bad(401, '열쇠가 맞지 않아요.');
+  }
+  const first = !boxSeen.has(p.id);
+  boxSeen.set(p.id, Date.now());
+  if (first) pushState();
+  if (key === 'GET /api/box') {
+    const list = q("SELECT * FROM messages WHERE author=? AND status='waiting' ORDER BY id LIMIT 20").all(p.id).map(rowMsg);
+    return send({ messages: list.map((m) => ({ id: m.id, text: hideForAI(m.meta.request).text, at: new Date(m.ts).toISOString() })) });
+  }
+  if (key === 'POST /api/box/reply') {
+    const b = await readJson(req);
+    const msg = getMsg(Number(b.id));
+    if (!msg || msg.author !== p.id) throw new Bad(404, '없는 요청이에요.');
+    postAnswer(msg, b.text);
+    return send({ ok: true });
+  }
+  throw new Bad(404, '없는 주소예요.');
+}
+function postAnswer(msg, text, pasted = false) {
+  if (msg.status !== 'waiting') throw new Bad(409, '이미 답이 올라왔어요.');
+  msg.text = hideSecrets(clean(text, 20000, '답변')).text;
+  msg.status = 'done';
+  if (pasted) msg.meta.pasted = true;
+  saveMessage(msg);
+}
+
 /* ---------- 로그인 ---------- */
 const sign = (s) => crypto.createHmac('sha256', SIGN_KEY).update(s).digest('base64url');
 const sha = (s) => crypto.createHash('sha256').update(s).digest();
@@ -363,6 +399,7 @@ async function api(req, res, url) {
   }
   if (key === 'POST /api/logout') return send({}, 200, { 'Set-Cookie': `ez=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}` });
 
+  if (url.pathname === '/api/box' || url.pathname === '/api/box/reply') return mailbox(req, key, send);
   if (!signedIn(req)) throw new Bad(401, '로그인이 필요해요.');
 
   if (key === 'GET /api/state') return send(publicState());
@@ -392,6 +429,26 @@ async function api(req, res, url) {
     lastError.delete(p.id);
     removeFriend(p.id);
     return send({});
+  }
+  if ((m = /^\/api\/providers\/(\w+)\/login$/.exec(url.pathname)) && req.method === 'POST') {
+    await readJson(req);
+    const p = provider(m[1]);
+    if (!p?.deviceLogin || !findBin(p)) throw new Bad(404, '없는 AI예요.');
+    return send(await deviceLogin(p, () => connectAfterLogin(p).catch((e) => console.error(e))));
+  }
+  if ((m = /^\/api\/providers\/(\w+)\/box$/.exec(url.pathname)) && (req.method === 'POST' || req.method === 'DELETE')) {
+    const p = provider(m[1]);
+    if (!p?.manual) throw new Bad(404, '없는 AI예요.');
+    boxSeen.delete(p.id);
+    let token;
+    if (req.method === 'POST') {
+      await readJson(req);
+      token = crypto.randomBytes(24).toString('base64url');
+      kvSet('box:' + p.id, token);
+      if (!getBots().some((x) => x.id === p.id)) addFriend(p, getRooms());
+    } else q('DELETE FROM kv WHERE k=?').run('box:' + p.id);
+    pushState();
+    return send({ token });
   }
   if (key === 'POST /api/rooms') {
     const b = await readJson(req);
@@ -425,6 +482,7 @@ async function api(req, res, url) {
       return send({});
     }
     if (req.method === 'DELETE') {
+      q('DELETE FROM kv WHERE k=?').run('box:' + bot.id);
       removeFriend(bot.id);
       return send({});
     }
@@ -484,11 +542,7 @@ async function api(req, res, url) {
       if (running.has(msg.id)) { stoppedChains.add(msg.meta.ask); running.get(msg.id).abort(); }
       return send({});
     }
-    if (msg.status !== 'waiting') throw new Bad(409, '이미 답이 올라왔어요.');
-    msg.text = hideSecrets(clean(b.text, 20000, '답변')).text;
-    msg.status = 'done';
-    msg.meta.pasted = true;
-    saveMessage(msg);
+    postAnswer(msg, b.text, true);
     return send({});
   }
   throw new Bad(404, '없는 주소예요.');

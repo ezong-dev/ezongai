@@ -23,7 +23,7 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
 const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []);
 
 before(async () => {
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', FAKE_LOG: log, FAKE_MODE: mode } });
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
 after(() => { srv.kill(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -126,6 +126,31 @@ test('누가 맡을지 고르는 기준', async () => {
   assert.equal((await route(say('안녕'), all, judge('모르겠어요'))).id, 'gemini');
   assert.equal((await route(say('안녕'), ['gemini', 'claude'], judge('sec pickle'))).id, 'gemini');
   assert.equal((await route(say('안녕'), all, async () => { throw new Error(); })).id, 'gemini');
+});
+test('챗GPT는 일회용 코드로 로그인하면 저절로 들어와 답한다', async () => {
+  assert.equal((await call('POST', '/providers/gpt/check', {})).body.login, true);
+  const r = (await call('POST', '/providers/gpt/login', {})).body;
+  assert.deepEqual(r, { url: 'https://auth.openai.com/codex/device', code: 'ABCD-EF123' });
+  await until(async () => (await call('GET', '/state')).body.bots.some((b) => b.id === 'gpt'));
+  await call('POST', '/rooms/main/messages', { text: '@챗GPT 안녕' });
+  await until(async () => (await msgs()).some((m) => m.author === 'gpt' && m.text === '챗GPT의 답'));
+});
+test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다', async () => {
+  const box = async (method, p, t, body) => { const x = await fetch(U + '/api/box' + p, { method, headers: { Authorization: 'Bearer ' + t, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) }); return { code: x.status, body: await x.json() }; };
+  const { token } = (await call('POST', '/providers/muse/box', {})).body;
+  const other = (await call('POST', '/providers/pickle/box', {})).body.token;
+  await call('POST', '/rooms/main/messages', { text: '@뮤즈 내일 일정 알려줘' });
+  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text === '내일 일정 알려줘'));
+  assert.equal((await box('GET', '', 'wrong')).code, 401);
+  assert.equal((await box('GET', '', '')).code, 401);
+  assert.ok(!(await box('GET', '', other)).body.messages.some((x) => x.id === m.id));
+  assert.equal((await box('POST', '/reply', other, { id: m.id, text: 'x' })).code, 404);
+  assert.equal((await box('POST', '/reply', token, { id: m.id, text: '내일은 10시 회의가 있어요' })).code, 200);
+  assert.equal((await box('POST', '/reply', token, { id: m.id, text: '또' })).code, 409);
+  assert.equal((await msgs()).find((x) => x.id === m.id).text, '내일은 10시 회의가 있어요');
+  assert.equal((await fetch(U + '/api/state', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
+  await call('DELETE', '/providers/muse/box');
+  assert.equal((await box('GET', '', token)).code, 401);
 });
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);

@@ -62,6 +62,7 @@ say "AI 공식 프로그램 설치"
 as() { runuser -u "$U" -- env -i HOME="/home/$U" USER="$U" TERM="${TERM:-xterm}" LANG=C.UTF-8 PATH="/home/$U/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@"; }
 as bash -c 'cd; command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash' || echo "클로드 프로그램을 설치하지 못했어요. 나중에 install.sh를 다시 실행해 주세요."
 as bash -c 'cd; command -v agy >/dev/null || curl -fsSL https://antigravity.google/cli/install.sh | bash' || echo "제미나이 프로그램을 설치하지 못했어요. 나중에 install.sh를 다시 실행해 주세요."
+as bash -c 'cd; npm install -g --silent --no-fund --no-audit --prefix "$HOME/.local" @openai/codex@latest' || echo "챗GPT 프로그램을 설치하지 못했어요. 나중에 install.sh를 다시 실행해 주세요."
 
 say "단톡방 설치"
 install -d -m 755 "$APP"
@@ -123,4 +124,5 @@ cat <<DONE
 이제 AI 구독 계정으로 로그인하세요:
   sudo ezongai login claude
   sudo ezongai login gemini
+챗GPT, 뮤즈, 피클은 단톡방의 AI 친구 화면에서 '연결'을 누르면 돼요.
 DONE

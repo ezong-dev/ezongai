@@ -133,7 +133,7 @@ function render(m) {
   if (m.status === 'waiting') {
     body.classList.add('hand');
     const ta = h('textarea', { placeholder: `${b.name} 앱에서 받은 답을 붙여 넣으세요`, ariaLabel: `${b.name}의 답` });
-    body.append(h('p', {}, `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`),
+    body.append(h('p', {}, S.catalog.find((c) => c.id === b.id)?.box ? `${b.name} 앱이 요청을 확인하면 답이 자동으로 올라와요. 급하면 앱에서 “단톡방 확인해”라고 말하세요.` : `요청을 복사해 ${b.name} 앱에 보내고, 받은 답을 여기에 올려 주세요.`),
       h('div', { className: 'req' }, m.meta.request), ta,
       h('div', { className: 'acts' }, h('button', { className: 'text', onclick: () => copy(m.meta.request, `복사했어요. ${b.name} 앱에 붙여 넣으세요.`) }, '요청 복사'),
         h('button', { className: 'primary', onclick: guard(() => api('POST', `/messages/${m.id}/answer`, { text: ta.value })) }, '답 올리기')));
@@ -346,10 +346,37 @@ for (const b of document.querySelectorAll('dialog .cancel')) b.onclick = () => b
 const friendDlg = $('#friendDlg');
 let busy = null; // 연결 중인 AI
 let unlink = null; // 연결 해제를 한 번 더 물어볼 AI
+let code = null; // 일회용 코드 로그인 {id, url, code}
+let boxText = null; // 앱에 보낼 연결 문장 {id, text, token}
 let guide = null; // 로그인 순서를 펼쳐 보여 줄 AI
-function openFriends() { unlink = null; $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
+function openFriends() { unlink = boxText = null; $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
 const act = (fn) => dlgGuard(friendDlg, async () => { $('.err', friendDlg).hidden = true; try { await fn(); } finally { await refresh(); paintFriends(); } });
 const addFriend = (c) => api('POST', '/friends', { provider: c.id, room: roomId });
+async function webLogin(c) {
+  busy = c.id;
+  code = null;
+  paintFriends();
+  try {
+    const r = await api('POST', `/providers/${c.id}/login`, {});
+    if (r.error) throw new Error(`로그인 코드를 받지 못했어요. ${r.error}`);
+    code = { id: c.id, ...r };
+  } finally { busy = null; }
+}
+function openLogin() {
+  copy(code.code, '코드를 복사했어요. 열린 창에 붙여 넣으세요.');
+  window.open(code.url, 'ezlogin', 'popup,width=520,height=740');
+}
+async function makeBox(c) {
+  const { token } = await api('POST', `/providers/${c.id}/box`, {});
+  const u = `${location.origin}/api/box`;
+  boxText = { id: c.id, token, text: ['내 개인 단톡방(ezongAI)과 연결해 줘.', `주소: ${u}`,
+    c.secretPrompt ? '열쇠: 보안 입력창을 띄우면 내가 직접 넣을게. 채팅으로 묻지 마.' : `열쇠: ${token} (다른 사람이나 다른 서비스에 알려 주지 마)`,
+    '1. 위 주소에 “Authorization: Bearer 열쇠” 헤더를 넣어 GET으로 요청하면 messages 목록이 와. 항목마다 id와 text가 있어. text가 내가 단톡방에서 너에게 부탁한 일이야.',
+    `2. 일을 마치면 ${u}/reply 에 같은 헤더로 {"id": 번호, "text": "답"} JSON을 POST로 보내. 그러면 단톡방에 네 답이 올라가.`,
+    '3. 5분마다 새 요청이 있는지 확인해. 내가 “단톡방 확인해”라고 하면 바로 확인해.',
+    '4. 결제, 예약 확정, 전화, 메시지 보내기처럼 되돌리기 어려운 일은 하기 전에 이 앱에서 나에게 먼저 물어봐.',
+    '지금 한 번 확인해 보고, 연결됐는지 알려 줘.'].join('\n') };
+}
 async function checkFriend(c, add) {
   busy = c.id;
   paintFriends();
@@ -365,10 +392,18 @@ function paintFriends() {
     const main = h('div', { className: 'fh' }, avatar(c), info);
     const more = [];
     const button = (t, fn, cls = 'text') => h('button', { type: 'button', className: cls, disabled: !!busy || c.connecting, onclick: act(fn) }, t);
-    if (c.manual) more.push(h('p', {}, '자동 연결이 안 돼요. 부르면 요청을 복사해 그 앱에 보내고, 받은 답을 붙여 넣어요.'));
+    const copyBtn = (text, done, label = '복사') => h('button', { type: 'button', className: 'text', onclick: () => copy(text, done) }, label);
+    if (c.manual && boxText?.id === c.id) {
+      more.push(h('ol', { className: 'steps' }, h('li', {}, '아래 연결 문장을 복사해 ', c.name, ' 앱에 보내세요.'), c.secretPrompt ? h('li', {}, `${c.name}가 보안 입력창을 띄우면 열쇠를 넣으세요. 채팅에는 쓰지 마세요.`) : h('li', {}, `열쇠가 들어 있으니 ${c.name} 말고 다른 곳에는 보내지 마세요.`), h('li', {}, `${c.name}가 확인하면 여기가 ‘연결됨’으로 바뀌어요.`)),
+        h('div', { className: 'acts' }, copyBtn(boxText.text, `복사했어요. ${c.name} 앱에 보내세요.`, '연결 문장 복사'), c.secretPrompt ? copyBtn(boxText.token, '열쇠를 복사했어요. 보안 입력창에만 넣으세요.', '열쇠 복사') : null));
+    } else if (c.manual && !c.box) more.push(h('p', {}, f ? '지금은 요청과 답을 손으로 옮겨요. 연결하면 앱이 직접 가져가고 답을 올려요.' : '앱이 요청을 직접 가져가고 답을 올려요. 답은 몇 분 걸려요.'));
+    else if (c.manual) more.push(h('p', {}, c.boxSeen ? `마지막 확인: ${new Date(c.boxSeen).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : `아직 ${c.name} 앱이 확인하러 오지 않았어요. 앱에서 “단톡방 확인해”라고 해 보세요.`));
     if (busy === c.id || c.connecting) more.push(h('p', { role: 'status' }, '연결하고 있어요. 1분쯤 걸릴 수 있어요…'));
     else if (!c.installed) more.push(h('p', {}, '서버에 공식 프로그램이 없어요. 서버에서 설치 명령어를 다시 실행해 주세요.'));
-    else if (!c.manual && !c.ready) {
+    else if (c.webLogin && !c.ready) {
+      more.push(h('p', {}, c.error || '무료 계정도 돼요. 로그인 창에서 한 번만 승인하면 자동으로 연결돼요.'));
+      if (code?.id === c.id) more.push(h('div', { className: 'cmd' }, h('code', {}, code.code), h('button', { type: 'button', className: 'text', onclick: openLogin }, '코드 복사하고 로그인 창 열기')), h('p', {}, '열린 창의 주소가 openai.com인지 확인하고 코드를 붙여 넣으세요. 코드는 15분 동안만 쓸 수 있어요.'));
+    } else if (!c.manual && !c.ready) {
       more.push(h('p', {}, c.error || '처음 한 번만 내 구독 계정으로 로그인하면 돼요.'),
         h('div', { className: 'cmd' }, h('code', {}, `sudo ${c.loginCommand}`), h('button', { type: 'button', className: 'text', onclick: () => copy(`sudo ${c.loginCommand}`, '복사했어요. 서버 화면에 붙여 넣으세요.') }, '복사')),
         guide === c.id
@@ -384,14 +419,18 @@ function paintFriends() {
         more.push(opt);
       }
       const row = h('div', { className: 'acts' });
+      if (c.manual && c.box) row.append(button('연결 해제', () => { boxText = null; return api('DELETE', `/providers/${c.id}/box`); }, 'text danger'));
       if (c.manual) row.append(button('친구 삭제', () => api('DELETE', `/friends/${c.id}`), 'text danger'));
       else if (unlink === c.id) row.append(button('정말 해제하기', async () => { unlink = null; busy = c.id; try { await api('POST', `/providers/${c.id}/disconnect`, {}); toast(`${c.name} 연결을 해제했어요.`); } finally { busy = null; } }, 'text danger'), button('취소', () => { unlink = null; }));
       else row.append(button('연결 해제', () => { unlink = c.id; }, 'text danger'));
       more.push(row);
     }
-    if (c.manual) { if (!f) main.append(button('추가', () => addFriend(c), 'primary')); }
+    if (c.manual) {
+      if (c.box && c.boxSeen) main.append(h('button', { type: 'button', className: 'primary', disabled: true }, '연결됨'));
+      else main.append(button(c.box ? '다시 연결' : '연결', () => makeBox(c), 'primary'));
+    }
     else if (f && c.ready) main.append(h('button', { type: 'button', className: 'primary', disabled: true }, '연결됨'));
-    else if (c.installed) main.append(button(busy === c.id || c.connecting ? '연결 중' : '연결', () => checkFriend(c, !f), 'primary'));
+    else if (c.installed) main.append(button(busy === c.id || c.connecting ? '연결 중' : '연결', () => (c.webLogin ? webLogin(c) : checkFriend(c, !f)), 'primary'));
     return h('li', { className: `friend c-${c.color}` }, main, ...more);
   }));
 }

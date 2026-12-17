@@ -9,7 +9,8 @@ case "${1:-}" in
     case "${2:-}" in
       claude) as claude auth login || { echo "로그인이 끝나지 않았어요. 다시 해 주세요. (login not finished)"; exit 1; } ;;
       gemini) as agy login || { echo "로그인이 끝나지 않았어요. 다시 해 주세요. (login not finished)"; exit 1; } ;;
-      *) echo "사용법: sudo ezongai login claude | gemini"; exit 1 ;;
+      gpt) as codex login --device-auth || { echo "로그인이 끝나지 않았어요. 다시 해 주세요. (login not finished)"; exit 1; } ;;
+      *) echo "사용법: sudo ezongai login claude | gemini | gpt"; exit 1 ;;
     esac
     as touch "/var/lib/ezongai/connect-$2"
     echo; echo "단톡방에 자동으로 연결하고 있어요. 1분쯤 뒤에 단톡방을 보세요." ;;
@@ -20,7 +21,7 @@ case "${1:-}" in
   password) rm -f $CONF/env; exec bash "$(cat $CONF/source)/install.sh" ;;
   backup) F="/root/ezongai-$(date +%Y%m%d-%H%M%S).db"; (umask 077; node --no-warnings -e 'const{DatabaseSync}=require("node:sqlite");new DatabaseSync("/var/lib/ezongai/ezongai.db",{readOnly:true}).prepare("VACUUM INTO ?").run(process.argv[1])' "$F"); echo "저장했어요: $F" ;;
   *) cat <<'H'
-sudo ezongai login claude|gemini   AI 계정 로그인
+sudo ezongai login claude|gemini|gpt   AI 계정 로그인
 sudo ezongai update                깃의 새 코드로 업데이트
 sudo ezongai status|logs|restart   상태, 기록, 다시 켜기
 sudo ezongai password              단톡방 비밀번호 바꾸기

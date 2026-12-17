@@ -28,6 +28,34 @@ export const logout = (p) => new Promise((resolve) => {
   execFile(findBin(p), p.logout, { env: cleanEnv(p), cwd: os.tmpdir(), timeout: 30e3 }, (e) => resolve(!e)).stdin?.end();
 });
 
+// 일회용 코드 로그인: 공식 프로그램이 알려 준 주소와 코드만 화면에 전달한다.
+const logins = new Map();
+export function deviceLogin(p, onDone) {
+  logins.get(p.id)?.kill();
+  return new Promise((resolve) => {
+    const proc = spawn(findBin(p), p.deviceLogin.args, { env: cleanEnv(p), cwd: os.tmpdir(), stdio: ['ignore', 'pipe', 'pipe'], timeout: 16 * 60e3 });
+    logins.set(p.id, proc);
+    let t = '';
+    const read = (c) => {
+      t = (t + c).slice(-4000);
+      // eslint-disable-next-line no-control-regex
+      const s = t.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+      const url = p.deviceLogin.url.exec(s)?.[0];
+      const code = p.deviceLogin.code.exec(s.replace(url || '', ''))?.[0];
+      if (url && code) resolve({ url, code });
+    };
+    proc.stdout.setEncoding('utf8').on('data', read);
+    proc.stderr.setEncoding('utf8').on('data', read);
+    proc.on('error', () => resolve({ error: '로그인을 시작하지 못했어요.' }));
+    proc.on('close', (c) => {
+      const mine = logins.get(p.id) === proc;
+      if (mine) logins.delete(p.id);
+      resolve({ error: t.trim().split('\n').at(-1) || '로그인을 시작하지 못했어요.' });
+      if (mine && c === 0) onDone();
+    });
+  });
+}
+
 // 결과: {text} 또는 {error, text}. signal로 중지한다.
 export function run(p, job, push = () => {}, signal) {
   return new Promise((resolve) => {
@@ -100,7 +128,7 @@ export function run(p, job, push = () => {}, signal) {
   });
 }
 
-export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).mtimeMs)}` : ''; };
+export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).ctimeMs)}` : ''; };
 
 // 로그인과 안전 설정 확인: 가짜 비밀 파일을 읽어 보라고 시켜서, 읽히면 연결하지 않는다.
 export async function check(p) {
