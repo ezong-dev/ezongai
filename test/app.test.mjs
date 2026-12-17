@@ -228,6 +228,22 @@ test('사진: 올린 사진만 부른 AI와 비서에게 전달된다', async ()
   assert.equal((await fetch(box.images[0], H(other))).status, 404);
   assert.equal((await fetch(`${U}/api/box/files/${id}`, H(key))).status, 404);
 });
+test('새 대화: 제목은 첫 말로 정해지고, 다른 대화의 내용은 섞이지 않는다', async () => {
+  const state = async () => (await call('GET', '/state')).body;
+  const id = (await call('POST', '/rooms', {})).body.id;
+  assert.equal((await call('POST', '/rooms', {})).body.id, id); // 빈 새 대화는 또 만들지 않는다
+  let s = await state();
+  assert.equal(s.rooms[0].id, id);
+  assert.deepEqual(s.rooms[0].bots.toSorted(), s.bots.map((b) => b.id).toSorted());
+  const m = (await call('POST', `/rooms/${id}/messages`, { text: '@제미나이 제주도 2박 3일 여행 일정을 아주 자세하게 짜줘 부탁해' })).body;
+  await until(async () => (await call('GET', `/rooms/${id}/messages`)).body.list.some((x) => x.id > m.id && x.status === 'done'));
+  assert.equal((await state()).rooms[0].name, '제주도 2박 3일 여행 일정을 아주 자세하게 짜줘…');
+  assert.doesNotMatch(calls().at(-1).m, /이거 뭐야/);
+  await call('POST', '/rooms/main/messages', { text: '@제미나이 다시' });
+  assert.equal((await state()).rooms[0].id, 'main'); // 최근에 말한 대화가 위로
+  await call('DELETE', `/rooms/${id}`);
+  assert.ok(!(await state()).rooms.some((r) => r.id === id));
+});
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
 });

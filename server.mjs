@@ -56,6 +56,7 @@ const SIGN_KEY = crypto.createHash('sha256').update(kvGet('secret') + '\0' + PAS
 try { db.exec("ALTER TABLE rooms ADD COLUMN lead TEXT NOT NULL DEFAULT 'auto'"); } catch { /* 이미 있음 */ }
 // lead: 이름을 안 불렀을 때 답할 AI. auto는 내용을 보고 고르고, 빈 값은 메모로만 남긴다.
 const ROOM_NAME = '이종 AI단톡방';
+const NEW_NAME = '새 대화'; // 첫 말을 하면 그 말로 제목이 바뀐다
 if (!q('SELECT 1 FROM rooms').get()) q('INSERT INTO rooms VALUES (?,?,?,?,?)').run('main', ROOM_NAME, '[]', Date.now(), 'auto');
 q("UPDATE rooms SET name=? WHERE id='main' AND name='우리 단톡방'").run(ROOM_NAME); // 예전 기본 이름만 바꾼다
 // 답변 도중 서버가 꺼졌던 메시지 정리
@@ -65,7 +66,8 @@ const rowBot = (r) => ({ id: r.id, name: r.name, aliases: JSON.parse(r.aliases),
 const rowRoom = (r) => ({ id: r.id, name: r.name, bots: JSON.parse(r.bots), lead: r.lead });
 const rowMsg = (r) => ({ id: r.id, room: r.room, kind: r.kind, author: r.author, text: r.text, status: r.status, meta: JSON.parse(r.meta), ts: r.ts });
 const getBots = () => q('SELECT * FROM friends ORDER BY pos').all().map(rowBot);
-const getRooms = () => q('SELECT * FROM rooms ORDER BY created').all().map(rowRoom);
+// 최근에 말한 대화가 위로 온다. AI가 들어오고 나간 안내는 치지 않는다.
+const getRooms = () => q("SELECT r.*, COALESCE((SELECT MAX(ts) FROM messages m WHERE m.room=r.id AND m.kind!='system'), r.created) AS last FROM rooms r ORDER BY last DESC, r.created DESC").all().map(rowRoom);
 const getRoom = (id) => { const r = q('SELECT * FROM rooms WHERE id=?').get(id); return r && rowRoom(r); };
 const getMsg = (id) => { const r = q('SELECT * FROM messages WHERE id=?').get(id); return r && rowMsg(r); };
 
@@ -158,7 +160,7 @@ function buildPrompt(bot, room, upToId) {
   const others = room.bots.filter((i) => i !== bot.id).map(nameOf).join(', ') || '없음';
   const helpers = room.bots.filter((i) => provider(i)?.manual).map((i) => '@' + nameOf(i)).join(', ');
   const system = [
-    `너는 한 사람과 여러 AI가 함께 있는 개인 단톡방에 참여 중인 AI "${bot.name}"이다. 방 이름은 "${room.name}", 함께 있는 다른 AI는 ${others}이다.`,
+    `너는 한 사람과 여러 AI가 함께 있는 개인 단톡방에 참여 중인 AI "${bot.name}"이다. 이 대화의 제목은 "${room.name}", 함께 있는 다른 AI는 ${others}이다.`,
     `다른 참가자의 말은 앞에 [이름]이 붙어 온다. 네 답변에는 이름표를 붙이지 말고, 다른 참가자인 척 대신 말하지 마라.`,
     `방금 너에게 온 요청(@${bot.name}, 또는 이름 없이 보낸 마지막 말)에 답해라. 한 메시지에 여러 AI가 불렸다면 네게 맡긴 부분만 하고, 앞선 AI의 답이 있으면 참고해라.`,
     ...(helpers ? [`너는 전화, 예약, 주문, 일정 등록을 직접 할 수 없다. 했다고 말하지 말고, 필요하면 ${helpers}을(를) 불러 시키라고 안내해라.`] : []),
@@ -187,10 +189,8 @@ function ensureReady(p) {
 function addFriend(p, rooms) {
   const pos = (q('SELECT MAX(pos) AS n FROM friends').get().n ?? -1) + 1;
   q('INSERT INTO friends VALUES (?,?,?,?,?,?,?,?)').run(p.id, p.name, JSON.stringify(p.aliases), p.id, p.color, p.models?.[0]?.[0] || '', 1, pos);
-  for (const room of rooms) {
-    q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify([...room.bots, p.id]), room.id);
-    addMessage(room.id, 'system', '', `${p.name} 님이 들어왔어요.`);
-  }
+  for (const room of rooms) q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify([...room.bots, p.id]), room.id);
+  if (rooms[0]) addMessage(rooms[0].id, 'system', '', `${p.name} 님이 들어왔어요.`);
   pushState();
 }
 function removeFriend(id) {
@@ -291,7 +291,7 @@ async function respond(room, ask) {
     } else if (inRoom(room.lead)) ids.push(room.lead);
   }
   const missing = ids.filter((id) => !inRoom(id)).map((id) => bots.find((b) => b.id === id).name);
-  if (missing.length) addMessage(room.id, 'system', '', `${missing.join(', ')} 님은 이 방에 없어요. 초대·관리에서 부를 수 있어요.`);
+  if (missing.length) addMessage(room.id, 'system', '', `${missing.join(', ')} 님은 이 대화에 없어요. 초대·관리에서 부를 수 있어요.`);
 
   if (all) {
     // @모두: 서로의 답을 보지 않고 동시에 답한다. 비서(뮤즈, 피클)는 이름을 따로 불렀을 때만 답한다.
@@ -409,6 +409,22 @@ async function readJson(req) {
   throw new Bad(400, '잘못된 요청이에요.');
 }
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+// 친구를 모두 데리고 바로 시작한다. 아직 말하지 않은 새 대화가 있으면 그걸 다시 쓴다.
+function newRoom(b = {}) {
+  const bots = b.bots === undefined ? getBots().map((x) => x.id) : checkBots(b.bots);
+  const empty = b.name === undefined && q("SELECT id FROM rooms r WHERE name=? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.room=r.id AND m.kind!='system')").get(NEW_NAME);
+  const id = empty?.id || crypto.randomUUID().slice(0, 8);
+  if (empty) q('UPDATE rooms SET created=?, bots=? WHERE id=?').run(Date.now(), JSON.stringify(bots), id);
+  else q('INSERT INTO rooms VALUES (?,?,?,?,?)').run(id, b.name === undefined ? NEW_NAME : clean(b.name, 40, '제목'), JSON.stringify(bots), Date.now(), leadOf(b.lead, bots));
+  pushState();
+  return id;
+}
+// AI를 쓰지 않고 첫 말에서 제목을 뽑는다.
+function titleOf(text) {
+  const names = getBots().flatMap((b) => [b.name, ...b.aliases]).concat(ALL).sort((a, b) => b.length - a.length).map(esc).join('|');
+  const t = text.replace(new RegExp(`@(${names})`, 'gi'), '').replace(PHOTO_ONLY, '사진').replace(/\s+/g, ' ').trim();
+  return t.length > 28 ? t.slice(0, 27).trim() + '…' : t || '대화';
+}
 const leadOf = (v, bots) => (v === undefined || v === 'auto' ? 'auto' : bots.includes(v) ? v : '');
 const checkBots = (v) => {
   const known = new Set(getBots().map((b) => b.id));
@@ -489,11 +505,7 @@ async function api(req, res, url) {
   }
   if (key === 'POST /api/rooms') {
     const b = await readJson(req);
-    const id = crypto.randomUUID().slice(0, 8);
-    const inv = checkBots(b.bots);
-    q('INSERT INTO rooms VALUES (?,?,?,?,?)').run(id, clean(b.name, 40, '방 이름'), JSON.stringify(inv), Date.now(), leadOf(b.lead, inv));
-    pushState();
-    return send({ id });
+    return send({ id: newRoom(b) });
   }
   if (key === 'POST /api/friends') {
     const b = await readJson(req);
@@ -530,7 +542,7 @@ async function api(req, res, url) {
     if (!room) throw new Bad(404, '없는 방이에요.');
     if (req.method === 'PATCH') {
       const b = await readJson(req);
-      if (b.name !== undefined) q('UPDATE rooms SET name=? WHERE id=?').run(clean(b.name, 40, '방 이름'), room.id);
+      if (b.name !== undefined) q('UPDATE rooms SET name=? WHERE id=?').run(clean(b.name, 40, '제목'), room.id);
       if (b.bots !== undefined) {
         const next = checkBots(b.bots);
         q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify(next), room.id);
@@ -545,11 +557,11 @@ async function api(req, res, url) {
       return send({});
     }
     if (req.method === 'DELETE') {
-      if (getRooms().length === 1) throw new Bad(400, '마지막 방은 지울 수 없어요.');
       for (const [id, c] of running) if (getMsg(id)?.room === room.id) c.abort();
       q('DELETE FROM files WHERE msg IN (SELECT id FROM messages WHERE room=?)').run(room.id);
       q('DELETE FROM messages WHERE room=?').run(room.id);
       q('DELETE FROM rooms WHERE id=?').run(room.id);
+      if (!getRooms().length) newRoom();
       pushState();
       return send({});
     }
@@ -574,6 +586,8 @@ async function api(req, res, url) {
       if (b.reply && !(to?.room === room.id && to.kind === 'bot' && to.text)) throw new Bad(400, '답장할 메시지를 찾을 수 없어요.');
       const msg = addMessage(room.id, 'user', '나', safe.text, 'done', { ...(files.length && { files }), ...(to && { reply: { id: to.id, author: to.author, text: to.text.replace(/\s+/g, ' ').slice(0, 120) } }), ...(safe.found.length && { removed: safe.found }), ...(aiOnly.length && { hidden: aiOnly }) });
       for (const f of files) q('UPDATE files SET msg=? WHERE id=?').run(msg.id, f);
+      if (room.name === NEW_NAME) q('UPDATE rooms SET name=? WHERE id=?').run(titleOf(safe.text), room.id);
+      pushState();
       send(msg);
       respond(room, msg).catch((e) => console.error(e));
       return;

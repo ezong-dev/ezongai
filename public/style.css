@@ -113,3 +113,6 @@ menu{display:flex;gap:6px;padding:0;margin:0}menu span{flex:1}
 .drop #log{outline:2px dashed var(--act);outline-offset:-8px}
 #photoDlg{max-width:96vw;max-height:94vh;padding:8px;width:auto}#photoDlg img{display:block;max-width:100%;max-height:calc(94vh - 72px);margin:auto}
 #attach{display:grid;height:46px;margin-left:-6px}
+#side #newRoom{margin:10px 20px 2px;min-height:44px}
+#rooms{min-height:120px}#friends{flex:none}
+#newTop{margin-left:0;margin-right:-6px}

@@ -20,7 +20,7 @@
   <form id="loginForm">
     <img src="/icons/icon-192.png" alt="" width="64" height="64">
     <h1>이종AI</h1>
-    <p>내 AI들을 한 방에 모아 @이름으로 부르세요.</p>
+    <p>내 AI들을 한곳에 모아 @이름으로 부르세요.</p>
     <label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
     <p class="err" role="alert" hidden></p>
     <button class="primary">들어가기</button>
@@ -28,9 +28,10 @@
 </main>
 
 <div id="app" hidden>
-  <nav id="side" aria-label="방 목록">
+  <nav id="side" aria-label="대화 목록">
     <h1>이종AI</h1>
-    <header><h2>단톡방</h2><button id="newRoom" class="text">새 방</button></header>
+    <button id="newRoom" class="primary">새 대화</button>
+    <header><h2>대화</h2></header>
     <ul id="rooms"></ul>
     <header><h2>AI 친구</h2><button id="addFriend" class="text">친구 추가</button></header>
     <ul id="friends"></ul>
@@ -41,8 +42,9 @@
   </nav>
   <section id="chat">
     <header id="top">
-      <button id="menu" class="icon" aria-label="방 목록 열기"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+      <button id="menu" class="icon" aria-label="대화 목록 열기"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
       <button id="roomInfo"><strong id="roomName"></strong><span id="roomWho"></span></button>
+      <button id="newTop" class="icon" aria-label="새 대화"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button id="invite" class="text">초대·관리</button>
     </header>
     <p id="banner" hidden></p>
@@ -63,11 +65,11 @@
 <dialog id="photoDlg" aria-label="사진 크게 보기"><img alt="첨부한 사진"><button type="button" class="text">닫기</button></dialog>
 <dialog id="roomDlg"><form method="dialog">
   <h2></h2>
-  <label>방 이름<input name="name" maxlength="40" required></label>
-  <fieldset><legend>이 방에 있는 AI</legend><div class="checks"></div></fieldset>
+  <label>대화 제목<input name="name" maxlength="40" required></label>
+  <fieldset><legend>이 대화에 있는 AI</legend><div class="checks"></div></fieldset>
   <label>이름을 안 부르면<select name="lead"></select></label>
   <p class="err" role="alert" hidden></p>
-  <menu><button type="button" class="text danger del">방 삭제</button><span></span><button type="button" class="text cancel">취소</button><button type="submit" class="primary ok">저장</button></menu>
+  <menu><button type="button" class="text danger del">대화 삭제</button><span></span><button type="button" class="text cancel">취소</button><button type="submit" class="primary ok">저장</button></menu>
 </form></dialog>
 
 <dialog id="friendDlg"><form method="dialog">

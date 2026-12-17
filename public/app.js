@@ -247,7 +247,7 @@ function paintState() {
   $('#friends').replaceChildren(...S.bots.map((b) => h('li', {}, h('button', { onclick: () => { drawer(false); openFriends(); } }, avatar(b), h('span', {}, b.name), h('small', {}, linkState(S.catalog.find((c) => c.id === b.id)))))));
   const none = !S.bots.length;
   $('#banner').hidden = !none && here.length > 0;
-  $('#banner').replaceChildren(none ? '아직 AI 친구가 없어요. ' : '이 방에는 AI가 없어요. ', h('button', { className: 'text', onclick: () => (none ? openFriends() : openRoomDlg(room())) }, none ? '친구 추가' : '초대하기'));
+  $('#banner').replaceChildren(none ? '아직 AI 친구가 없어요. ' : '이 대화에는 AI가 없어요. ', h('button', { className: 'text', onclick: () => (none ? openFriends() : openRoomDlg(room())) }, none ? '친구 추가' : '초대하기'));
   $('#chips').replaceChildren(...here.map((b) => h('button', { type: 'button', className: `c-${b.color}`, onclick: () => insertMention(b.name) }, '@' + b.name)),
     ...(here.length > 1 ? [h('button', { type: 'button', onclick: () => insertMention('모두') }, '@모두')] : []));
   const n = Object.values(unread).reduce((a, b) => a + b, 0);
@@ -399,21 +399,21 @@ const roomDlg = $('#roomDlg');
 let editing = null;
 function openRoomDlg(r) {
   editing = r;
-  $('h2', roomDlg).textContent = r ? '초대·관리' : '새 방 만들기';
+  $('h2', roomDlg).textContent = r ? '초대·관리' : '새 대화';
   $('[name=name]', roomDlg).value = r ? r.name : '';
   $('.checks', roomDlg).replaceChildren(...S.bots.map((b) => h('label', {}, h('input', { type: 'checkbox', value: b.id, checked: r ? r.bots.includes(b.id) : true }), b.name)));
   const lead = $('[name=lead]', roomDlg);
   const fill = (v) => { const on = [...roomDlg.querySelectorAll('.checks :checked')].map((x) => x.value); lead.replaceChildren(h('option', { value: 'auto', selected: v === 'auto' }, '알아서 고르기'), ...S.bots.filter((b) => on.includes(b.id)).map((b) => h('option', { value: b.id, selected: b.id === v }, `항상 ${b.name}`)), h('option', { value: '', selected: v === '' }, '답하지 않기 (메모)')); };
   fill(r ? r.lead : 'auto');
   $('.checks', roomDlg).onchange = () => fill(lead.value);
-  $('.del', roomDlg).hidden = !r || S.rooms.length === 1;
+  $('.del', roomDlg).hidden = !r;
   $('.ok', roomDlg).textContent = r ? '저장' : '만들기';
   $('.err', roomDlg).hidden = true;
   drawer(false);
   roomDlg.showModal();
 }
 const dlgGuard = (dlg, fn) => async (e) => { e?.preventDefault(); try { await fn(e); } catch (x) { const p = $('.err', dlg); p.textContent = x.message; p.hidden = false; } };
-$('#newRoom').onclick = () => openRoomDlg(null);
+$('#newRoom').onclick = $('#newTop').onclick = guard(async () => { const { id } = await api('POST', '/rooms', {}); await refresh(); openRoom(id); drawer(false); input.focus(); });
 $('#roomInfo').onclick = $('#invite').onclick = () => openRoomDlg(room());
 $('form', roomDlg).onsubmit = dlgGuard(roomDlg, async () => {
   const body = { name: $('[name=name]', roomDlg).value, bots: [...roomDlg.querySelectorAll('.checks :checked')].map((x) => x.value), lead: $('[name=lead]', roomDlg).value };
@@ -424,10 +424,10 @@ $('form', roomDlg).onsubmit = dlgGuard(roomDlg, async () => {
 let armed = 0;
 $('.del', roomDlg).onclick = dlgGuard(roomDlg, async (e) => {
   const b = $('.del', roomDlg);
-  if (Date.now() - armed > 4000) { armed = Date.now(); b.textContent = '대화까지 모두 지우기'; setTimeout(() => { b.textContent = '방 삭제'; }, 4000); return; }
+  if (Date.now() - armed > 4000) { armed = Date.now(); b.textContent = '정말 지우기'; setTimeout(() => { b.textContent = '대화 삭제'; }, 4000); return; }
   armed = 0;
   await api('DELETE', `/rooms/${editing.id}`);
-  b.textContent = '방 삭제';
+  b.textContent = '대화 삭제';
   roomDlg.close();
 });
 for (const b of document.querySelectorAll('dialog .cancel')) b.onclick = () => b.closest('dialog').close();
