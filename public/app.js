@@ -345,8 +345,9 @@ for (const b of document.querySelectorAll('dialog .cancel')) b.onclick = () => b
 /* ---------- AI 친구 ---------- */
 const friendDlg = $('#friendDlg');
 let busy = null; // 연결 중인 AI
+let unlink = null; // 연결 해제를 한 번 더 물어볼 AI
 let guide = null; // 로그인 순서를 펼쳐 보여 줄 AI
-function openFriends() { $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
+function openFriends() { unlink = null; $('.err', friendDlg).hidden = true; paintFriends(); friendDlg.showModal(); }
 const act = (fn) => dlgGuard(friendDlg, async () => { $('.err', friendDlg).hidden = true; try { await fn(); } finally { await refresh(); paintFriends(); } });
 const addFriend = (c) => api('POST', '/friends', { provider: c.id, room: roomId });
 async function checkFriend(c, add) {
@@ -383,10 +384,14 @@ function paintFriends() {
         more.push(opt);
       }
       const row = h('div', { className: 'acts' });
-      if (!c.manual && c.installed) row.append(button('다시 연결', () => checkFriend(c, false)));
-      row.append(button('친구 삭제', () => api('DELETE', `/friends/${c.id}`), 'text danger'));
+      if (c.manual) row.append(button('친구 삭제', () => api('DELETE', `/friends/${c.id}`), 'text danger'));
+      else if (unlink === c.id) row.append(button('정말 해제하기', async () => { unlink = null; busy = c.id; try { await api('POST', `/providers/${c.id}/disconnect`, {}); toast(`${c.name} 연결을 해제했어요.`); } finally { busy = null; } }, 'text danger'), button('취소', () => { unlink = null; }));
+      else row.append(button('연결 해제', () => { unlink = c.id; }, 'text danger'));
       more.push(row);
-    } else if (c.installed) main.append(c.ready ? button('추가', () => addFriend(c), 'primary') : button('연결', () => checkFriend(c, true), 'primary'));
+    }
+    if (c.manual) { if (!f) main.append(button('추가', () => addFriend(c), 'primary')); }
+    else if (f && c.ready) main.append(h('button', { type: 'button', className: 'primary', disabled: true }, '연결됨'));
+    else if (c.installed) main.append(button(busy === c.id || c.connecting ? '연결 중' : '연결', () => checkFriend(c, !f), 'primary'));
     return h('li', { className: `friend c-${c.color}` }, main, ...more);
   }));
 }

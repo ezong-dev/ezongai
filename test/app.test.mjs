@@ -59,7 +59,12 @@ test('로그인 전이거나 파일이 읽히는 AI는 추가되지 않는다', 
   fs.writeFileSync(path.join(tmp, 'data/connect-gemini'), '');
   await until(async () => (await gem()).friend);
   assert.ok((await call('GET', '/state')).body.rooms[0].bots.includes('gemini'));
-  await call('DELETE', '/friends/gemini');
+  // 연결을 해제하면 로그아웃하고 방에서 나간다
+  assert.equal((await call('POST', '/providers/gemini/disconnect', {})).code, 200);
+  assert.equal((await gem()).friend, false);
+  assert.equal((await gem()).ready, false);
+  assert.equal((await call('POST', '/providers/gemini/check', {})).body.login, true);
+  fs.rmSync(mode);
 });
 test('확인되면 친구로 추가되고 부르면 답한다', async () => {
   assert.equal((await call('POST', '/providers/gemini/check', {})).body.ok, true);

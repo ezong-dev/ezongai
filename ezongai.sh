@@ -8,7 +8,7 @@ case "${1:-}" in
   login)
     case "${2:-}" in
       claude) as claude auth login || { echo "로그인이 끝나지 않았어요. 다시 해 주세요. (login not finished)"; exit 1; } ;;
-      gemini) echo "구글 계정으로 로그인한 뒤, 입력창이 나오면 /exit 를 입력해 나오세요."; as agy || true ;;
+      gemini) as agy login || { echo "로그인이 끝나지 않았어요. 다시 해 주세요. (login not finished)"; exit 1; } ;;
       *) echo "사용법: sudo ezongai login claude | gemini"; exit 1 ;;
     esac
     as touch "/var/lib/ezongai/connect-$2"

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { hideSecrets, hideForAI } from './privacy.mjs';
 import { PROVIDERS, provider } from './providers/index.mjs';
 import { LABEL, route } from './router.mjs';
-import { check, findBin, killAll, run, stamp } from './runner.mjs';
+import { check, findBin, killAll, run, stamp, logout } from './runner.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -174,6 +174,11 @@ function addFriend(p, rooms) {
     q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify([...room.bots, p.id]), room.id);
     addMessage(room.id, 'system', '', `${p.name} 님이 들어왔어요.`);
   }
+  pushState();
+}
+function removeFriend(id) {
+  for (const r of getRooms()) if (r.bots.includes(id)) q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify(r.bots.filter((i) => i !== id)), r.id);
+  q('DELETE FROM friends WHERE id=?').run(id);
   pushState();
 }
 
@@ -377,6 +382,17 @@ async function api(req, res, url) {
     const r = await ensureReady(p);
     return send({ ok: r.ok, login: !!r.login, error: r.error });
   }
+  if ((m = /^\/api\/providers\/(\w+)\/disconnect$/.exec(url.pathname)) && req.method === 'POST') {
+    await readJson(req);
+    const p = provider(m[1]);
+    if (!p || p.manual || !findBin(p)) throw new Bad(404, '없는 AI예요.');
+    await checking.get(p.id)?.catch(() => {});
+    if (!(await logout(p))) throw new Bad(502, '서버에서 로그아웃하지 못했어요. 잠시 뒤 다시 해 주세요.');
+    q('DELETE FROM kv WHERE k=?').run('ready:' + p.id);
+    lastError.delete(p.id);
+    removeFriend(p.id);
+    return send({});
+  }
   if (key === 'POST /api/rooms') {
     const b = await readJson(req);
     const id = crypto.randomUUID().slice(0, 8);
@@ -409,9 +425,7 @@ async function api(req, res, url) {
       return send({});
     }
     if (req.method === 'DELETE') {
-      for (const r of getRooms()) if (r.bots.includes(bot.id)) q('UPDATE rooms SET bots=? WHERE id=?').run(JSON.stringify(r.bots.filter((i) => i !== bot.id)), r.id);
-      q('DELETE FROM friends WHERE id=?').run(bot.id);
-      pushState();
+      removeFriend(bot.id);
       return send({});
     }
   }

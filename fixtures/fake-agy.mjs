@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 시험용 가짜 agy: 공식 문서의 출력 형식만 흉내 낸다.
 import fs from 'node:fs';
+if (process.argv[2] === 'logout') { fs.writeFileSync(process.env.FAKE_MODE, 'logout'); process.exit(0); }
 let b = '';
 for await (const c of process.stdin) b += c;
 const m = JSON.parse(b).message.content;

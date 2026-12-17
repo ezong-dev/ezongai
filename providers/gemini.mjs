@@ -3,7 +3,7 @@ import path from 'node:path';
 const SETTINGS = { agentMode: 'default', toolPermission: 'request-review', permissions: { allow: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'unsandboxed(*)', 'mcp(*)'] } };
 export default {
   id: 'gemini', name: '제미나이', aliases: ['제미니', 'gemini'], company: 'Google', color: 'blue', role: '생활 질문, 검색, 추천, 잡담 담당.',
-  bin: 'agy', binEnv: 'AGY_PATH', loginCommand: 'ezongai login gemini',
+  bin: 'agy', binEnv: 'AGY_PATH', loginCommand: 'ezongai login gemini', logout: ['logout'],
   models: [],
   dropEnv: /^(GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_|GOOGLE_APPLICATION_CREDENTIALS)/,
   args: (dir) => ['--input-format', 'stream-json', '--output-format', 'stream-json', '--disable-slash-commands', '--settings', path.join(dir, 'settings.json')],

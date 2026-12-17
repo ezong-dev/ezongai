@@ -1,5 +1,5 @@
 // AI 공식 프로그램을 안전하게 실행한다. 로그인 정보는 읽지 않는다.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +19,14 @@ export function findBin(p) {
   for (const d of dirs) if (d && fs.existsSync(path.join(d, p.bin))) return path.join(d, p.bin);
   return null;
 }
+
+// 단톡방 비밀번호 같은 서버 설정은 AI 프로그램에 넘기지 않는다.
+const cleanEnv = (p) => Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'APP_PASSWORD' && !p.dropEnv.test(k)));
+
+// 공식 프로그램의 로그아웃 명령을 실행한다.
+export const logout = (p) => new Promise((resolve) => {
+  execFile(findBin(p), p.logout, { env: cleanEnv(p), cwd: os.tmpdir(), timeout: 30e3 }, (e) => resolve(!e)).stdin?.end();
+});
 
 // 결과: {text} 또는 {error, text}. signal로 중지한다.
 export function run(p, job, push = () => {}, signal) {
@@ -47,8 +55,7 @@ export function run(p, job, push = () => {}, signal) {
       const cwd = path.join(dir, 'empty');
       fs.mkdirSync(cwd);
       for (const [n, c] of Object.entries(p.files(job))) fs.writeFileSync(path.join(dir, n), c, { mode: 0o600 });
-      // 단톡방 비밀번호 같은 서버 설정은 AI 프로그램에 넘기지 않는다.
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'APP_PASSWORD' && !p.dropEnv.test(k)));
+      const env = cleanEnv(p);
       const out = {
         push: (t) => { if (!over) { text += t; push(t); } },
         done: (full) => finish({ text: full ?? text }),
