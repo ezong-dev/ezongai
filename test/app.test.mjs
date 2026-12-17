@@ -108,19 +108,20 @@ test('이름을 안 부르면 알아서 맡긴다', async () => {
   const a = await until(async () => { const m = (await msgs()).at(-1); return m.status === 'done' && m; });
   assert.equal(a.meta.why, '생활');
   await call('POST', '/rooms/main/messages', { text: '토요일 7시 식당 예약해줘' });
-  const w = await until(async () => { const m = (await msgs()).at(-1); return m.status === 'waiting' && m; });
-  assert.equal(w.author, 'pickle');
-  assert.equal(calls().length, n + 1);
+  const w = await until(async () => { const m = (await msgs()).at(-1); return m.kind === 'bot' && m.id > a.id && m.status === 'done' && m; });
+  assert.equal(w.author, 'gemini'); // 비서는 이름을 부를 때만
+  assert.match(calls().at(-1).m, /@피클/);
 });
 test('누가 맡을지 고르는 기준', async () => {
   const all = ['gemini', 'claude', 'gpt', 'muse', 'pickle'];
-  const cases = { '이 에러 왜 나?': 'claude', '파이썬 함수 짜줘': 'claude', '식당 예약 시스템 코드 짜줘': 'claude', '비 오는 날 갈 만한 데 추천해줘': 'gemini', '치과에 전화해줘': 'pickle', '식당 예약하는 법 알려줘': 'gemini', '내일 3시 회의 일정 등록해줘': 'pickle' };
+  const cases = { '이 에러 왜 나?': 'claude', '파이썬 함수 짜줘': 'claude', '식당 예약 시스템 코드 짜줘': 'claude', '비 오는 날 갈 만한 데 추천해줘': 'gemini', '치과에 전화해줘': 'gemini', '식당 예약하는 법 알려줘': 'gemini', '내일 3시 회의 일정 등록해줘': 'gemini' };
   for (const [t, id] of Object.entries(cases)) assert.equal(byRule(t, all).id, id, t);
   assert.equal(byRule('이 에러 왜 나?', ['gemini']).id, 'gemini');
   let asked = 0;
   const judge = (a) => async () => { asked++; return a; };
   const say = (text) => [{ who: '사용자', text }];
-  assert.deepEqual(await route(say('내일 회의 좀 챙겨줘'), all, judge('sec muse')), { id: 'muse', kind: 'sec' });
+  assert.deepEqual(await route(say('내일 회의 좀 챙겨줘'), all, judge('life muse')), { id: 'gemini', kind: 'life' });
+  assert.equal(await route(say('안녕'), ['muse', 'pickle'], judge('life muse')), null);
   assert.equal((await route(say('에러 고쳐줘'), all, judge('life gemini'))).id, 'claude');
   assert.equal(asked, 1);
   assert.equal((await route(say('안녕'), all, judge('모르겠어요'))).id, 'gemini');
