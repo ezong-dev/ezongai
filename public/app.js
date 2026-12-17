@@ -151,12 +151,29 @@ function render(m) {
     if (m.status === 'error') body.append(h('p', { className: 'err' }, m.meta.error));
     if (m.status === 'stopped') body.append(h('p', { className: 'wait' }, '답변을 중지했어요.'));
     if (m.meta.note) body.append(h('p', { className: 'wait' }, m.meta.note));
+    if (m.meta.plans?.length) body.append(plansEl(m));
     if (m.meta.links?.length) body.append(h('ul', { className: 'links' }, ...m.meta.links.map((l) => h('li', {}, h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.title)))));
     if (m.status === 'streaming') foot.append(h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/stop`, {})) }, '중지'));
     else if (m.text) foot.append(h('button', { className: 'text', onclick: () => setReply(m) }, '답장'), h('button', { className: 'text', onclick: () => copy(m.text, '답변을 복사했어요.') }, '복사'));
     if (m.meta.pasted) foot.append('직접 옮긴 답');
   }
-  return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts), m.meta.why ? h('span', { className: 'why' }, `${m.meta.why} 담당으로 고름`) : null), body, foot));
+  return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts), m.meta.why ? h('span', { className: 'why' }, `${m.meta.why} 담당으로 고름`) : m.meta.via ? h('span', { className: 'why' }, m.meta.via) : null), body, foot));
+}
+// AI가 제안한 일정. 내가 확인을 눌러야 구글 캘린더에 들어간다.
+const day = (x) => (x ? `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8))}${x.time ? ' ' + x.time : ''}` : '');
+function planText(p) {
+  const time = p.start ? (p.end && (p.end.date !== p.start.date || p.end.time !== p.start.time) ? `${day(p.start)} ~ ${p.end.date === p.start.date ? p.end.time : day(p.end)}` : day(p.start)) + (p.start.time ? '' : ' 종일') : '';
+  return [p.title || (p.op === 'edit' ? '(제목 그대로)' : ''), time, p.where].filter(Boolean).join(' · ');
+}
+function plansEl(m) {
+  const done = { done: '캘린더에 넣었어요', no: '넣지 않았어요', busy: '캘린더에 넣는 중…' };
+  return h('ul', { className: 'plans' }, ...m.meta.plans.map((p, i) => h('li', {},
+    h('b', {}, p.op === 'add' ? '일정 추가' : '일정 수정'), h('span', {}, planText(p)),
+    p.error ? h('p', { className: 'err' }, p.error) : null,
+    p.state === 'wait' ? h('div', { className: 'acts' },
+      h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/plans/${i}`, { ok: false })) }, '취소'),
+      h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/plans/${i}`, { ok: true }); toast('구글 캘린더에 넣었어요.'); }) }, '확인'))
+      : h('small', {}, done[p.state] || '', p.state === 'done' && p.link ? h('a', { href: p.link, target: '_blank', rel: 'noopener noreferrer' }, ' 캘린더에서 보기') : ''))));
 }
 const photos = (ids) => h('div', { className: 'photos' }, ...ids.map((id, i) => h('button', { type: 'button', ariaLabel: `사진 ${i + 1} 크게 보기`, onclick: () => showPhoto(id) }, h('img', { src: `/api/files/${id}`, alt: `첨부한 사진 ${i + 1}`, onload: () => { if (wasEnd) toEnd(); } }))));
 const photoDlg = $('#photoDlg');
@@ -238,6 +255,9 @@ function paintState() {
     if (r.id === roomId) b.setAttribute('aria-current', 'true');
     return h('li', {}, b);
   }));
+  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.connected ? '연결됨' : '꺼짐';
+  $('#calBtn').classList.toggle('bad', !!S.calendar.error);
+  if (calDlg.open) paintCal();
   $('#backupBtn small').textContent = backupState();
   $('#backupBtn').classList.toggle('bad', !!S.backup.error);
   if (backupDlg.open) paintBackup();
@@ -591,6 +611,46 @@ function paintBackup(force) {
 }
 $('#backupBtn').onclick = () => { backupStop = false; $('.err', backupDlg).hidden = true; drawer(false); paintBackup(true); backupDlg.showModal(); };
 
+// 구글 캘린더: 연결 버튼을 누르면 구글 승인 화면으로 갔다가 이 앱으로 돌아온다.
+const calDlg = $('#calDlg');
+let calStop = false;
+let calPainted = '';
+function paintCal(force) {
+  const c = S.calendar;
+  const key = JSON.stringify([c, calStop]);
+  if (!force && (key === calPainted || !c.connected)) return; // 입력 중인 칸이 지워지지 않게
+  calPainted = key;
+  const act = (fn) => dlgGuard(calDlg, async () => { $('.err', calDlg).hidden = true; try { await fn(); } finally { await refresh(); paintCal(true); } });
+  const out = [];
+  if (c.error) out.push(h('p', { className: 'bad' }, c.error));
+  if (c.connected) {
+    out.push(h('p', {}, '연결돼 있어요. 단톡방 AI 누구든 일정 이야기가 나오면 내 캘린더를 보고 답해요.'),
+      h('p', { className: 'hint' }, 'AI가 일정을 넣거나 고치자고 하면 메시지 아래에 확인 버튼이 생겨요. 내가 확인을 눌러야 캘린더에 들어가요. 삭제는 하지 않아요.'),
+      h('div', { className: 'acts' }, calStop
+        ? h('button', { type: 'button', className: 'text danger', onclick: act(async () => { calStop = false; await api('DELETE', '/calendar'); toast('구글 캘린더 연결을 끊었어요.'); }) }, '정말 해제하기')
+        : h('button', { type: 'button', className: 'text danger', onclick: () => { calStop = true; paintCal(true); } }, '연결 해제')));
+  } else {
+    const f = (label, props) => h('label', {}, label, h('input', { required: true, autocomplete: 'off', ...props }));
+    const id = f('클라이언트 ID', { name: 'id', placeholder: '….apps.googleusercontent.com' });
+    const secret = f('클라이언트 보안 비밀번호', { name: 'secret', type: 'password' });
+    const back = `${location.origin}/api/calendar/callback`;
+    out.push(h('p', {}, '단톡방 AI들이 내 구글 캘린더를 함께 봐요. 일정 추가·수정은 내가 확인을 눌러야 반영돼요.'),
+      h('p', { className: 'hint' }, '구글 클라우드에서 ‘웹 애플리케이션’ 클라이언트를 만들고, 승인된 리디렉션 URI에 아래 주소를 넣으세요.'),
+      h('div', { className: 'cmd' }, h('code', {}, back), h('button', { type: 'button', className: 'text', onclick: () => copy(back, '주소를 복사했어요.') }, '복사')),
+      id, secret,
+      h('div', { className: 'acts' }, h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, async () => {
+        $('.err', calDlg).hidden = true;
+        const r = await api('POST', '/calendar/connect', { id: $('input', id).value, secret: $('input', secret).value });
+        location.href = r.url; // 구글 승인 화면. 끝나면 이 앱으로 돌아온다
+      }) }, '구글에서 승인하기')));
+  }
+  $('.body', calDlg).replaceChildren(...out);
+}
+$('#calBtn').onclick = () => { calStop = false; $('.err', calDlg).hidden = true; drawer(false); paintCal(true); calDlg.showModal(); };
+// 구글 승인을 마치고 돌아왔을 때
+const calBack = new URLSearchParams(location.search).get('calendar');
+if (calBack !== null) history.replaceState(null, '', location.pathname);
+
 async function refresh() { S = await api('GET', '/state'); paintState(); }
 function connect() {
   events?.close();
@@ -631,6 +691,10 @@ async function start() {
   input.value = store.get('draft:' + roomId) || '';
   grow();
   connect();
+  if (calBack !== null && calBack !== 'used') {
+    if (calBack === 'ok') toast('구글 캘린더를 연결했어요.');
+    else { paintCal(true); calDlg.showModal(); const p = $('.err', calDlg); p.textContent = calBack; p.hidden = false; }
+  }
 }
 $('#loginForm').onsubmit = async (e) => {
   e.preventDefault();

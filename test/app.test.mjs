@@ -146,7 +146,7 @@ test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다
   const { token } = (await call('POST', '/providers/muse/box', {})).body;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
   await call('POST', '/rooms/main/messages', { text: '@뮤즈 내일 일정 알려줘' });
-  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text === '내일 일정 알려줘'));
+  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('내일 일정 알려줘\n\n(단톡방 안내)')));
   assert.ok((await msgs()).find((x) => x.id === m.id).meta.taken);
   assert.equal((await box('GET', '', 'wrong')).code, 401);
   assert.equal((await box('GET', '', '')).code, 401);
@@ -290,6 +290,108 @@ test('구글 드라이브 백업: 암호로 잠근 파일만 올리고, 풀면 �
   await call('DELETE', '/backup');
   assert.ok(!fs.existsSync(path.join(tmp, 'data/backup.json')));
   assert.deepEqual(fs.readdirSync(path.join(tmp, 'data')).filter((x) => x.startsWith('backup')), []);
+});
+test('이름 뒤에 "한테"가 붙으면 부탁할 상대일 뿐, 받는 사람이 아니다', async () => {
+  const send = (text, reply) => call('POST', '/rooms/main/messages', { text, reply });
+  const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot');
+  const muse = (await msgs()).findLast((m) => m.author === 'muse' && m.status === 'done');
+  const a = (await send('@제미나이 한테 물어봐서 알려줘', muse.id)).body;
+  const w = await until(async () => (await after(a.id)).find((m) => m.author === 'muse'));
+  assert.equal((await after(a.id)).length, 1);
+  assert.match(w.meta.request, /\(단톡방 안내\)[\s\S]*\[부탁 @이름\][\s\S]*부를 수 있는 AI: 제미나이, 챗GPT\./);
+  // 뮤즈가 부탁하면 제미나이가 답하고, 그 답이 다시 뮤즈에게 간다
+  await call('POST', `/messages/${w.id}/answer`, { text: '알아볼게요.\n[부탁 @제미나이] 23일에 뭐 있는지 알려줘' });
+  const g = await until(async () => (await after(w.id)).find((m) => m.author === 'gemini' && m.status === 'done'));
+  assert.equal(g.meta.via, '뮤즈의 부탁');
+  assert.match(calls().at(-1).m, /뮤즈이\(가\) "\[부탁 @제미나이\]" 줄로 너에게 부탁한 내용/);
+  const back = await until(async () => (await after(g.id)).find((m) => m.author === 'muse'));
+  assert.equal(back.status, 'waiting');
+  assert.equal(back.meta.via, '제미나이의 답을 받아서');
+  assert.match(back.meta.request, /^제미나이에게 부탁한 것의 답이 왔어요[\s\S]*\[제미나이의 답\] 제미나이의 답이에요[\s\S]*\[처음 요청\] @제미나이 한테/);
+  await call('POST', `/messages/${back.id}/answer`, { text: '23일은 비어 있어요.' });
+  // 조사 없이 부르면 그 AI가 직접 답한다
+  const b = (await send('@제미나이를 불러서 확인해 줘')).body;
+  await until(async () => (await after(b.id)).some((m) => m.status === 'done'));
+  assert.ok(!(await after(b.id)).some((m) => m.author === 'muse'));
+});
+test('AI끼리 부탁: 챗GPT가 제미나이에게 물어 받은 답으로 마무리하고, 너무 길어지면 멈춘다', async () => {
+  const says = path.join(tmp, 'gpt-says');
+  fs.writeFileSync(says, '확인해 볼게요.\n[부탁 @제미나이] 23일 일정 알려줘');
+  const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot');
+  const a = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 다음 주 일정 정리해줘' })).body;
+  await until(async () => (await after(a.id)).filter((m) => m.status === 'done').length === 3);
+  const l = await after(a.id);
+  assert.deepEqual(l.map((m) => [m.author, m.meta.via || '']), [['gpt', ''], ['gemini', '챗GPT의 부탁'], ['gpt', '제미나이의 답을 받아서']]);
+  assert.equal(l[2].text, '마무리했어요');
+  const log = fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.match(log.at(-2).system, /부를 수 있는 AI: 제미나이\./); // 이름을 안 부른 비서에게는 부탁할 수 없다
+  assert.match(log.at(-1).prompt, /제미나이에게 부탁했고, 위 대화의 마지막에 그 답이 왔다/);
+  fs.writeFileSync(path.join(tmp, 'gpt-always'), '');
+  const b = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 계속 물어봐' })).body;
+  await until(async () => (await msgs()).some((m) => m.id > b.id && m.text.startsWith('AI끼리 주고받기가 길어져서')), 15000);
+  assert.equal((await after(b.id)).filter((m) => m.author === 'gemini').length, 4);
+  fs.writeFileSync(says, '[부탁 @피클] 전화해 줘');
+  fs.rmSync(path.join(tmp, 'gpt-always'));
+  const c = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 예약해 줘' })).body;
+  await until(async () => (await msgs()).some((m) => m.id > c.id && m.text.includes('부탁을 피클에게 전하지 못했어요')));
+  fs.rmSync(says);
+});
+test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 일정은 확인을 눌러야 들어간다', async () => {
+  google.revoked = false;
+  const st = async () => (await call('GET', '/state')).body.calendar;
+  assert.equal((await call('POST', '/calendar/connect', { id: 'x', secret: 'GOCSPX-cal12345' })).code, 400);
+  const start = async (secret = 'GOCSPX-cal12345') => new URL((await call('POST', '/calendar/connect', { id: 'web-1.apps.googleusercontent.com', secret })).body.url);
+  const back = (u, extra = '') => fetch(`${U}/api/calendar/callback?state=${u.searchParams.get('state')}${extra}`, { redirect: 'manual' }).then((r) => decodeURIComponent(r.headers.get('location')));
+  let u = await start();
+  assert.equal(u.searchParams.get('redirect_uri'), 'http://127.0.0.1:4777/api/calendar/callback');
+  assert.equal(u.searchParams.get('scope'), 'https://www.googleapis.com/auth/calendar.events');
+  assert.equal(u.searchParams.get('access_type'), 'offline');
+  assert.match(await fetch(`${U}/api/calendar/callback?state=bad&code=c`, { redirect: 'manual' }).then((r) => decodeURIComponent(r.headers.get('location'))), /오래됐어요/);
+  assert.match(await back(u, '&error=access_denied'), /허용하지 않았어요/);
+  assert.match(await back(u, '&code=c'), /오래됐어요/); // 한 번 쓴 연결 요청은 다시 못 쓴다
+  assert.match(await back(await start('wrong-secret-1'), '&code=c'), /보안 비밀번호가 맞지 않아요/);
+  assert.equal((await st()).connected, false);
+  u = await start();
+  assert.equal(await back(u, '&code=good-code'), '/?calendar=ok');
+  assert.equal(google.code, 'good-code');
+  assert.equal(google.redirect, 'http://127.0.0.1:4777/api/calendar/callback');
+  assert.equal((await st()).connected, true);
+  assert.equal(fs.statSync(path.join(tmp, 'data/calendar.json')).mode & 0o777, 0o600);
+  assert.ok(!JSON.stringify((await call('GET', '/state')).body).includes('cal12345'));
+  google.events = [{ id: 'ev1', summary: '라오스 출국 VJ123', location: '인천공항 T1', start: { dateTime: '2026-12-23T13:30:00+09:00' }, end: { dateTime: '2026-12-23T18:00:00+09:00' } },
+    { id: 'ev2', summary: '휴가', start: { date: '2026-12-24' }, end: { date: '2026-12-27' } }];
+  // 일정 이야기가 나오면 누구든 캘린더를 받아 본다
+  const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot');
+  const a = (await call('POST', '/rooms/main/messages', { text: '@제미나이 다음 주 비행 일정 알려줘' })).body;
+  await until(async () => (await after(a.id)).some((m) => m.status === 'done'));
+  assert.match(calls().at(-1).m, /주인의 구글 캘린더[\s\S]*- 12\/23\(수\) 13:30~18:00 라오스 출국 VJ123 · 인천공항 T1 #ev1\n- 12\/24\(목\)~12\/26\(토\) 종일 휴가 #ev2/);
+  assert.match(calls().at(-1).m, /\[일정 추가\] 제목 \|/);
+  const other = (await call('POST', '/rooms', {})).body.id;
+  const b = (await call('POST', `/rooms/${other}/messages`, { text: '@제미나이 고마워' })).body;
+  await until(async () => (await call('GET', `/rooms/${other}/messages`)).body.list.some((m) => m.id > b.id && m.status === 'done'));
+  assert.doesNotMatch(calls().at(-1).m, /라오스 출국/); // 일정 이야기가 아니면 넣지 않는다
+  await call('DELETE', `/rooms/${other}`);
+  // 챗GPT가 일정을 제안하면 확인 버튼이 생긴다
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '넣어 둘게요.\n[일정 추가] 라오스 귀국 | 2026-12-28 09:00 | 2026-12-28 13:00 | 비엔티안\n[일정 수정 #ev1] | 2026-12-23 14:00 | 2026-12-23 18:30 |\n[일정 추가] 이상한 일정 | 2026-13-40');
+  const c = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 귀국 일정 넣어줘' })).body;
+  const g = await until(async () => (await after(c.id)).find((m) => m.status === 'done'));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.equal(g.text, '넣어 둘게요.\n[일정 추가] 이상한 일정 | 2026-13-40');
+  assert.deepEqual(g.meta.plans.map((p) => [p.op, p.state]), [['add', 'wait'], ['edit', 'wait']]);
+  assert.equal(google.events.length, 2);
+  assert.equal((await call('POST', `/messages/${g.id}/plans/0`, { ok: true })).code, 200);
+  assert.deepEqual(google.events[2].start, { dateTime: '2026-12-28T09:00:00', timeZone: 'Asia/Seoul' });
+  assert.equal(google.events[2].summary, '라오스 귀국');
+  assert.equal((await call('POST', `/messages/${g.id}/plans/0`, { ok: true })).code, 409);
+  assert.equal((await call('POST', `/messages/${g.id}/plans/1`, { ok: false })).code, 200);
+  assert.equal(google.events[0].start.dateTime, '2026-12-23T13:30:00+09:00'); // 취소하면 그대로
+  const got = (await msgs()).find((m) => m.id === g.id).meta.plans;
+  assert.deepEqual(got.map((p) => p.state), ['done', 'no']);
+  assert.equal(got[0].id, 'new2');
+  assert.equal((await call('POST', `/messages/${g.id}/plans/9`, { ok: true })).code, 404);
+  await call('DELETE', '/calendar');
+  assert.equal((await st()).connected, false);
+  assert.ok(!fs.existsSync(path.join(tmp, 'data/calendar.json')));
 });
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);

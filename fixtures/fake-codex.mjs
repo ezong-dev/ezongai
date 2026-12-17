@@ -12,8 +12,14 @@ if (a[0] === 'login') {
   fs.writeFileSync(auth, '');
   process.exit(0);
 }
-for await (const c of process.stdin) void c;
+let prompt = '';
+for await (const c of process.stdin) prompt += c;
 const e = (o) => console.log(JSON.stringify(o));
 if (!fs.existsSync(auth)) { e({ type: 'turn.failed', error: { message: 'Not logged in' } }); process.exit(1); }
-e({ type: 'item.completed', item: { type: 'agent_message', text: '챗GPT의 답' } });
+// 시험에서 답을 정하고 싶으면 HOME/gpt-says에 적는다. 부탁한 답을 받아 마무리할 때는 'gpt-always'가 없으면 '마무리했어요'라고 한다.
+const says = path.join(os.homedir(), 'gpt-says');
+const sys = a.find((x) => x.startsWith('model_instructions_file='));
+fs.appendFileSync(path.join(os.homedir(), 'gpt-log'), JSON.stringify({ prompt, system: sys ? fs.readFileSync(JSON.parse(sys.split('=').slice(1).join('=')), 'utf8') : '' }) + '\n');
+const back = /그 답이 왔다/.test(prompt) && !fs.existsSync(path.join(os.homedir(), 'gpt-always'));
+e({ type: 'item.completed', item: { type: 'agent_message', text: back ? '마무리했어요' : fs.existsSync(says) ? fs.readFileSync(says, 'utf8') : '챗GPT의 답' } });
 e({ type: 'turn.completed', usage: {} });

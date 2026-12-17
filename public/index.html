@@ -36,6 +36,7 @@
     <header><h2>AI 친구</h2><button id="addFriend" class="text">친구 추가</button></header>
     <ul id="friends"></ul>
     <footer>
+      <button id="calBtn" class="text">캘린더 <small></small></button>
       <button id="backupBtn" class="text">백업 <small></small></button>
       <button id="install" class="text" hidden>앱으로 설치</button>
       <button id="logout" class="text">로그아웃</button>
@@ -75,6 +76,12 @@
 
 <dialog id="backupDlg"><form method="dialog">
   <h2>구글 드라이브 자동 백업</h2>
+  <div class="body"></div>
+  <p class="err" role="alert" hidden></p>
+  <menu><span></span><button type="submit" class="text">닫기</button></menu>
+</form></dialog>
+<dialog id="calDlg"><form method="dialog">
+  <h2>구글 캘린더</h2>
   <div class="body"></div>
   <p class="err" role="alert" hidden></p>
   <menu><span></span><button type="submit" class="text">닫기</button></menu>

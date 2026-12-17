@@ -13,6 +13,7 @@ export async function fakeGoogle() {
     if (u.pathname === '/device/code') { g.scope = f.get('scope'); return send({ device_code: 'd', user_code: 'ABCD-EFGH', verification_url: 'https://www.google.com/device', expires_in: 60, interval: 1 }); }
     if (u.pathname === '/token') {
       if (f.get('grant_type') === 'refresh_token') return g.revoked ? send({ error: 'invalid_grant' }, 400) : send({ access_token: 'at' });
+      if (f.get('grant_type') === 'authorization_code') { g.code = f.get('code'); g.redirect = f.get('redirect_uri'); return f.get('client_secret') === 'wrong-secret-1' ? send({ error: 'invalid_client' }, 401) : send({ access_token: 'at', refresh_token: 'crt', scope: 'https://www.googleapis.com/auth/calendar.events' }); }
       return g.polls++ < 2 ? send({ error: 'authorization_pending' }, 428) : send({ access_token: 'at', refresh_token: 'rt' });
     }
     if (u.pathname === '/revoke') return send({});
@@ -25,6 +26,17 @@ export async function fakeGoogle() {
       return send({ id: file.id, md5Checksum: g.broken ? 'x' : md5 });
     }
     if (req.headers.authorization !== 'Bearer at') return send({}, 401);
+    const ev = /^\/calendar\/v3\/calendars\/primary\/events(?:\/([^/]+))?$/.exec(u.pathname);
+    if (ev) {
+      g.events ??= [];
+      if (req.method === 'GET') return send({ items: g.events });
+      const b = JSON.parse(body);
+      if (req.method === 'POST') { const e = { id: 'new' + g.events.length, ...b, htmlLink: 'https://calendar.google.com/x' }; g.events.push(e); return send(e); }
+      const e = g.events.find((x) => x.id === decodeURIComponent(ev[1]));
+      if (!e) return send({ error: { code: 404 } }, 404);
+      Object.assign(e, b);
+      return send(e);
+    }
     if (req.method === 'DELETE') { g.files = g.files.filter((x) => x.id !== u.pathname.split('/').at(-1)); return send(null, 204); }
     if (req.method === 'POST') {
       const file = { ...JSON.parse(body), id: 'f' + crypto.randomBytes(4).toString('hex'), data: Buffer.alloc(0), at: Date.now() };

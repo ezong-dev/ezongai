@@ -118,3 +118,5 @@ menu{display:flex;gap:6px;padding:0;margin:0}menu span{flex:1}
 #newTop{margin-left:0;margin-right:-6px}
 #backupDlg .body{display:grid;gap:14px;border-radius:12px;max-width:none}#backupDlg .acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}#backupDlg .cmd code{font-size:20px;letter-spacing:.06em;padding:6px 0}
 .hint{color:var(--soft)}dialog p.hint{font-size:14px}#backupBtn small{font-weight:400;color:var(--soft);margin-left:6px}.bad,#backupBtn.bad small{color:var(--err)}
+#calDlg .body{display:grid;gap:14px;border-radius:12px;max-width:none}#calDlg .acts{display:flex;gap:8px;justify-content:flex-end}#calDlg .cmd code{font-size:13px;word-break:break-all}#calBtn small{font-weight:400;color:var(--soft);margin-left:6px}#calBtn.bad small{color:var(--err)}
+.plans{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:8px}.plans li{border:1px solid var(--line,rgba(127,127,127,.3));border-radius:10px;padding:10px 12px;display:grid;gap:6px}.plans b{font-size:13px;color:var(--soft);font-weight:600}.plans .acts{display:flex;gap:8px;justify-content:flex-end}.plans small{color:var(--soft)}.plans .err{margin:0}
