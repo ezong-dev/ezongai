@@ -580,5 +580,5 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ error: e instanceof Bad ? e.message : '서버에서 문제가 생겼어요.' }));
   }
 });
-server.listen(PORT, HOST, () => console.log(`ezongAI가 열렸습니다: http://localhost:${PORT}`));
+server.listen(PORT, HOST, () => console.log(`이종AI가 열렸습니다: http://localhost:${PORT}`));
 for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => { for (const c of clients) c.end(); killAll(); server.close(); db.close(); process.exit(0); });

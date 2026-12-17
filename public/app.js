@@ -235,7 +235,7 @@ function paintState() {
   $('#chips').replaceChildren(...here.map((b) => h('button', { type: 'button', className: `c-${b.color}`, onclick: () => insertMention(b.name) }, '@' + b.name)),
     ...(here.length > 1 ? [h('button', { type: 'button', onclick: () => insertMention('모두') }, '@모두')] : []));
   const n = Object.values(unread).reduce((a, b) => a + b, 0);
-  document.title = n ? `(${n}) ezongAI` : 'ezongAI';
+  document.title = n ? `(${n}) 이종AI` : '이종AI';
 }
 function openRoom(id) {
   if (id === roomId) return;
@@ -380,7 +380,7 @@ function openLogin() {
 async function makeBox(c) {
   const { token } = await api('POST', `/providers/${c.id}/box`, {});
   const u = `${location.origin}/api/box`;
-  boxText = { id: c.id, token, text: ['내 개인 단톡방(ezongAI)과 연결해 줘.', `주소: ${u}`,
+  boxText = { id: c.id, token, text: ['내 개인 단톡방(이종AI)과 연결해 줘.', `주소: ${u}`,
     c.secretPrompt ? '열쇠: 보안 입력창을 띄우면 내가 직접 넣을게. 채팅으로 묻지 마.' : `열쇠: ${token} (다른 사람이나 다른 서비스에 알려 주지 마)`,
     '1. 위 주소에 “Authorization: Bearer 열쇠” 헤더를 넣어 GET으로 요청하면 messages 목록이 와. 항목마다 id와 text가 있어. text가 내가 단톡방에서 너에게 부탁한 일이야.',
     `2. 일을 마치면 ${u}/reply 에 같은 헤더로 {"id": 번호, "text": "답"} JSON을 POST로 보내. 그러면 단톡방에 네 답이 올라가.`,
