@@ -238,6 +238,9 @@ function paintState() {
     if (r.id === roomId) b.setAttribute('aria-current', 'true');
     return h('li', {}, b);
   }));
+  $('#backupBtn small').textContent = backupState();
+  $('#backupBtn').classList.toggle('bad', !!S.backup.error);
+  if (backupDlg.open) paintBackup();
   const r = room();
   const here = S.bots.filter((b) => r.bots.includes(b.id));
   $('#roomName').textContent = r.name;
@@ -532,6 +535,62 @@ $('#addFriend').onclick = () => { drawer(false); openFriends(); };
 $('form', friendDlg).onsubmit = (e) => { e.preventDefault(); friendDlg.close(); };
 
 /* ---------- 연결 ---------- */
+/* ---------- 백업 ---------- */
+const backupDlg = $('#backupDlg');
+let backupCode = null;
+let backupStop = false;
+const when = (t) => new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const fileSize = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))}KB` : `${(n / 1e6).toFixed(1)}MB`);
+function backupState() {
+  const b = S.backup;
+  return b.running ? '하는 중' : b.error && b.connected ? '실패' : !b.connected ? '꺼짐' : b.last ? when(b.last.ts) : '켜짐';
+}
+const backupAct = (fn) => dlgGuard(backupDlg, async () => { $('.err', backupDlg).hidden = true; try { await fn(); } finally { await refresh(); paintBackup(true); } });
+// 입력하는 동안 화면이 다시 그려져 글이 지워지지 않게, 연결 상태가 바뀔 때만 새로 그린다.
+let painted = '';
+function paintBackup(force) {
+  const b = S.backup;
+  if (b.connected || b.error) backupCode = null;
+  const key = JSON.stringify([b, !!backupCode, backupStop]);
+  if (!force && (key === painted || (!b.connected && !backupCode && !b.error))) return;
+  painted = key;
+  const btn = (text, fn, cls = 'primary', off = false) => h('button', { type: 'button', className: cls, disabled: off, onclick: backupAct(fn) }, text);
+  const out = [];
+  if (b.error) out.push(h('p', { className: 'bad' }, b.error));
+  if (b.connected) {
+    out.push(h('p', {}, b.last ? `마지막 백업: ${when(b.last.ts)} (${fileSize(b.last.size)})` : '첫 백업을 하고 있어요.'),
+      h('p', { className: 'hint' }, '매일 새벽 4시쯤 드라이브의 ‘이종AI 백업’ 폴더에 올리고, 최근 14개만 남겨요. 파일은 백업 암호로 잠겨 있어요.'),
+      h('div', { className: 'acts' }, backupStop
+        ? btn('정말 해제하기', async () => { backupStop = false; await api('DELETE', '/backup'); toast('자동 백업을 껐어요. 드라이브에 있는 파일은 그대로예요.'); }, 'text danger')
+        : btn('연결 해제', async () => { backupStop = true; }, 'text danger', b.running),
+      btn(b.running ? '백업하는 중…' : '지금 백업', async () => { await api('POST', '/backup/run', {}); toast('백업했어요.'); }, 'primary', b.running)));
+  } else if (backupCode) {
+    out.push(h('p', {}, '아래 코드를 구글 창에 붙여 넣고 승인하세요. 끝나면 여기가 자동으로 바뀌어요.'),
+      h('div', { className: 'cmd' }, h('code', {}, backupCode.code), h('button', { type: 'button', className: 'text', onclick: () => { copy(backupCode.code, '코드를 복사했어요. 열린 창에 붙여 넣으세요.'); window.open(backupCode.url, 'ezbackup', 'popup,width=520,height=740'); } }, '코드 복사하고 구글 열기')),
+      h('p', { className: 'hint' }, '열린 창의 주소가 google.com인지 확인하세요.'),
+      h('div', { className: 'acts' }, btn('처음부터 다시', async () => { backupCode = null; }, 'text')));
+  } else {
+    const f = (label, props, hint) => h('label', {}, label, h('input', { required: true, autocomplete: 'off', ...props }), hint ? h('small', {}, hint) : null);
+    const id = f('클라이언트 ID', { name: 'id', placeholder: '….apps.googleusercontent.com' });
+    const secret = f('클라이언트 보안 비밀번호', { name: 'secret', type: 'password' });
+    const pass = f('백업 암호 정하기 (10자 이상)', { name: 'pass', type: 'password', autocomplete: 'new-password' });
+    const again = f('백업 암호 한 번 더', { name: 'again', type: 'password', autocomplete: 'new-password' });
+    const v = (l) => $('input', l).value;
+    out.push(h('p', {}, '대화와 사진을 암호로 잠가 매일 내 드라이브에 올려요. 드라이브의 다른 파일은 볼 수 없는 권한만 써요.'),
+      id, secret, pass, again,
+      h('p', { className: 'hint' }, '백업 암호를 잊으면 아무도 파일을 열 수 없어요. 서버가 아닌 곳에 꼭 적어 두세요.'),
+      h('div', { className: 'acts' }, h('button', { type: 'button', className: 'primary', onclick: dlgGuard(backupDlg, async () => {
+        $('.err', backupDlg).hidden = true;
+        if (v(pass) !== v(again)) throw new Error('백업 암호가 서로 달라요.');
+        backupCode = await api('POST', '/backup/connect', { id: v(id), secret: v(secret), pass: v(pass) });
+        await refresh();
+        paintBackup(true);
+      }) }, '연결')));
+  }
+  $('.body', backupDlg).replaceChildren(...out);
+}
+$('#backupBtn').onclick = () => { backupStop = false; $('.err', backupDlg).hidden = true; drawer(false); paintBackup(true); backupDlg.showModal(); };
+
 async function refresh() { S = await api('GET', '/state'); paintState(); }
 function connect() {
   events?.close();

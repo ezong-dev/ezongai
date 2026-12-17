@@ -5,6 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { BackupError, createBackup } from './backup.mjs';
 import { hideSecrets, hideForAI } from './privacy.mjs';
 import { PROVIDERS, provider } from './providers/index.mjs';
 import { LABEL, route } from './router.mjs';
@@ -95,7 +96,7 @@ setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25000).un
 const pushState = () => broadcast('state', publicState());
 const isReady = (id) => !!kvGet('ready:' + id);
 const publicState = () => ({
-  bots: getBots(), rooms: getRooms(),
+  bots: getBots(), rooms: getRooms(), backup: backup.status(),
   catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), photos: canSee(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: Number(kvGet('boxseen:' + p.id)) || 0 })),
 });
 
@@ -325,6 +326,10 @@ function handOff(bot, room, ask, why) {
   addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: ask.id, ...(ask.meta.files && { files: ask.meta.files }), ...(why && { why }), request: request + about + (prev ? `\n\n참고:\n${prev}` : '') });
 }
 
+const backup = createBackup({ dir: DATA_DIR, onChange: () => pushState(), pollMs: Number(process.env.BACKUP_POLL_MS || 0) });
+setInterval(() => backup.tick(), 10 * 60e3).unref();
+const backupTry = async (fn) => { try { return await fn(); } catch (e) { throw e instanceof BackupError ? new Bad(502, e.message) : e; } };
+
 /* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
 async function mailbox(req, key, send, res) {
   const ip = ipOf(req);
@@ -503,6 +508,18 @@ async function api(req, res, url) {
     pushState();
     return send({ token });
   }
+  if (key === 'POST /api/backup/connect') {
+    const b = await readJson(req);
+    const id = String(b.id || '').trim();
+    const secret = String(b.secret || '').trim();
+    const pass = String(b.pass || '');
+    if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new Bad(400, '클라이언트 ID는 .apps.googleusercontent.com으로 끝나요.');
+    if (!/^[\w-]{10,100}$/.test(secret)) throw new Bad(400, '클라이언트 보안 비밀번호를 확인해 주세요.');
+    if (!/^[\x21-\x7e]{10,100}$/.test(pass)) throw new Bad(400, '백업 암호는 영문, 숫자, 기호로 10자 이상이어야 해요.');
+    return send(await backupTry(() => backup.connect({ id, secret, pass })));
+  }
+  if (key === 'POST /api/backup/run') { await readJson(req); await backupTry(() => backup.run()); return send({}); }
+  if (key === 'DELETE /api/backup') { await backup.disconnect(); return send({}); }
   if (key === 'POST /api/rooms') {
     const b = await readJson(req);
     return send({ id: newRoom(b) });

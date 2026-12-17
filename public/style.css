@@ -116,3 +116,5 @@ menu{display:flex;gap:6px;padding:0;margin:0}menu span{flex:1}
 #side #newRoom{margin:10px 20px 2px;min-height:44px}
 #rooms{min-height:120px}#friends{flex:none}
 #newTop{margin-left:0;margin-right:-6px}
+#backupDlg .body{display:grid;gap:14px;border-radius:12px;max-width:none}#backupDlg .acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}#backupDlg .cmd code{font-size:20px;letter-spacing:.06em;padding:6px 0}
+.hint{color:var(--soft)}dialog p.hint{font-size:14px}#backupBtn small{font-weight:400;color:var(--soft);margin-left:6px}.bad,#backupBtn.bad small{color:var(--err)}

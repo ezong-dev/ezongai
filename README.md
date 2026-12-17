@@ -82,3 +82,17 @@ sudo ezongai backup      대화 백업
 | `install.sh`, `ezongai.sh` | 서버 설치와 관리 명령어 |
 
 시험: `npm test`
+
+## 구글 드라이브 자동 백업
+
+왼쪽 아래 **백업**에서 연결합니다. 매일 새벽 4시쯤 대화와 사진을 암호로 잠가 드라이브의 `이종AI 백업` 폴더에 올리고 최근 14개를 남깁니다. 권한은 이 앱이 만든 파일만 다루는 `drive.file` 하나입니다.
+
+1. [Google Cloud](https://console.cloud.google.com)에서 프로젝트를 만들고 [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com)를 켭니다.
+2. [Google 인증 플랫폼](https://console.cloud.google.com/auth/overview)에서 앱을 등록하고(대상: 외부) **앱 게시**로 프로덕션 상태로 바꿉니다. 테스트 상태로 두면 7일마다 연결이 풀립니다.
+3. 클라이언트를 만들 때 종류를 **TV 및 입력 제한 기기**로 고릅니다. 나온 ID와 보안 비밀번호를 백업 화면에 넣습니다.
+
+서버가 없어졌을 때는 새 서버에 설치한 뒤 드라이브에서 파일을 받아 `sudo ezongai restore 파일`을 실행합니다. 이 프로그램 없이도 열 수 있습니다.
+
+```
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in 파일 | gunzip > ezongai.db
+```

@@ -1,10 +1,12 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { hideForAI, hideSecrets } from '../privacy.mjs';
+import { fakeGoogle } from '../fixtures/fake-google.mjs';
 import { testImage } from '../runner.mjs';
 import { byRule, route } from '../router.mjs';
 
@@ -14,6 +16,7 @@ const U = 'http://127.0.0.1:4777';
 const log = path.join(tmp, 'log');
 const mode = path.join(tmp, 'mode');
 let srv;
+let google;
 let cookie = '';
 const call = async (method, p, body) => {
   const r = await fetch(U + '/api' + p, { method, headers: { Cookie: cookie, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
@@ -24,10 +27,11 @@ const until = async (fn, ms = 6000) => { const t = Date.now(); while (Date.now()
 const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []);
 
 before(async () => {
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), FAKE_LOG: log, FAKE_MODE: mode } });
+  google = await fakeGoogle();
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, BACKUP_POLL_MS: 40, FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
-after(() => { srv.kill(); fs.rmSync(tmp, { recursive: true, force: true }); });
+after(() => { srv.kill(); google.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 test('민감한 정보를 가린다', () => {
   for (const x of ['900101-1234567', '카드 4111-1111-1111-1111', 'sk-ant-abcdefabcdef123456', '비밀번호는 abcd1234!', '010-1234-5678']) assert.ok(hideForAI(x).found.length, x);
@@ -243,6 +247,49 @@ test('새 대화: 제목은 첫 말로 정해지고, 다른 대화의 내용은 
   assert.equal((await state()).rooms[0].id, 'main'); // 최근에 말한 대화가 위로
   await call('DELETE', `/rooms/${id}`);
   assert.ok(!(await state()).rooms.some((r) => r.id === id));
+});
+test('구글 드라이브 백업: 암호로 잠근 파일만 올리고, 풀면 대화가 그대로다', async () => {
+  const st = async () => (await call('GET', '/state')).body.backup;
+  const good = { id: 'abc-1.apps.googleusercontent.com', secret: 'GOCSPX-secret12345', pass: 'my-backup-pass' };
+  assert.equal((await call('POST', '/backup/connect', { ...good, id: 'x' })).code, 400);
+  assert.equal((await call('POST', '/backup/connect', { ...good, pass: 'short' })).code, 400);
+  assert.equal((await call('POST', '/backup/run', {})).code, 502);
+  assert.deepEqual((await call('POST', '/backup/connect', good)).body, { url: 'https://www.google.com/device', code: 'ABCD-EFGH' });
+  await until(async () => (await st()).last);
+  const up = google.files.find((f) => f.name.startsWith('ijong-ai-'));
+  assert.equal(google.scope, 'https://www.googleapis.com/auth/drive.file');
+  assert.ok(up.data.subarray(0, 8).equals(Buffer.from('Salted__')) && !up.data.includes('제미나이'));
+  // 이 앱 없이 openssl만으로도 풀린다
+  const f = path.join(tmp, 'x.enc');
+  fs.writeFileSync(f, up.data);
+  const un = (pw) => spawnSync('bash', ['-c', 'set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -in "$0" -pass env:PW | gunzip > "$0.db"', f], { env: { ...process.env, PW: pw } }).status;
+  assert.notEqual(un('wrong-password'), 0);
+  assert.equal(un(good.pass), 0);
+  const d = new DatabaseSync(f + '.db');
+  assert.ok(d.prepare('SELECT count(*) n FROM messages').get().n > 10);
+  assert.ok(d.prepare('SELECT count(*) n FROM files').get().n > 0);
+  assert.equal(d.prepare("SELECT count(*) n FROM kv WHERE k='secret' OR k LIKE 'box%'").get().n, 0);
+  d.close();
+  assert.equal(fs.statSync(path.join(tmp, 'data/backup.json')).mode & 0o777, 0o600);
+  assert.ok(!JSON.stringify((await call('GET', '/state')).body).includes('secret12345'));
+  // 오래된 것은 이 앱의 백업만 지운다. 올리기에 실패하면 아무것도 지우지 않는다
+  for (let i = 0; i < 16; i++) google.files.push({ id: 'old' + i, name: `ijong-ai-2026-01-${String(i + 10)}-0400.db.gz.enc`, parents: up.parents, at: i });
+  google.files.push({ id: 'mine', name: '내 문서', parents: up.parents, at: 0 });
+  google.broken = true;
+  assert.equal((await call('POST', '/backup/run', {})).code, 502);
+  assert.match((await st()).error, /원본과 달라요/);
+  assert.ok(google.files.some((x) => x.id === 'old0'));
+  google.broken = false;
+  assert.equal((await call('POST', '/backup/run', {})).code, 200);
+  assert.equal((await st()).error, undefined);
+  assert.equal(google.files.filter((x) => x.name.startsWith('ijong-ai-')).length, 14);
+  assert.ok(google.files.some((x) => x.id === 'mine'));
+  google.revoked = true;
+  assert.match((await call('POST', '/backup/run', {})).body.error, /연결이 풀렸어요/);
+  assert.equal((await st()).connected, false);
+  await call('DELETE', '/backup');
+  assert.ok(!fs.existsSync(path.join(tmp, 'data/backup.json')));
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'data')).filter((x) => x.startsWith('backup')), []);
 });
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);

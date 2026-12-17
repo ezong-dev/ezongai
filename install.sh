@@ -67,7 +67,7 @@ as bash -c 'cd; npm install -g --silent --no-fund --no-audit --prefix "$HOME/.lo
 say "단톡방 설치"
 install -d -m 755 "$APP"
 rm -rf "$APP/public" "$APP/providers"
-cp -R "$SRC"/{server.mjs,runner.mjs,router.mjs,privacy.mjs,photo-check.mjs,package.json,public,providers} "$APP/"
+cp -R "$SRC"/{server.mjs,runner.mjs,router.mjs,privacy.mjs,photo-check.mjs,backup.mjs,package.json,public,providers} "$APP/"
 chown -R root:root "$APP"; chmod -R a+rX,go-w "$APP"
 printf '%s\n' "$SRC" > "$CONF/source"
 install -m 755 "$SRC/ezongai.sh" /usr/local/bin/ezongai
