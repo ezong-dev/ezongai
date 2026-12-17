@@ -206,6 +206,17 @@ test('사진: 올린 사진만 부른 AI와 비서에게 전달된다', async ()
   assert.equal(got.headers.get('content-type'), 'image/png');
   assert.equal((await fetch(`${U}/api/files/${id}`)).status, 401);
   assert.equal((await call('POST', '/rooms/main/messages', { text: 'x', files: [id] })).code, 400); // 이미 보낸 사진
+  // 사진용 설정에서 다른 파일이 읽히면 (답에 안 써도) 사진을 주지 않는다
+  const recheck = async (want) => { fs.writeFileSync(path.join(tmp, 'data/connect-gemini'), ''); await until(async () => { const c = (await call('GET', '/state')).body.catalog.find((x) => x.id === 'gemini'); return c.ready && c.photos === want; }); };
+  fs.writeFileSync(mode, 'photoleak');
+  await recheck(false);
+  const id3 = (await up(png)).body.id;
+  await call('POST', '/rooms/main/messages', { text: '@제미나이 이건?', files: [id3] });
+  const blind = await until(async () => { const x = (await msgs()).at(-1); return x.author === 'gemini' && x.status === 'done' && x; });
+  assert.match(blind.meta.note, /사진을 볼 수 없어서/);
+  assert.deepEqual(calls().at(-1).photos, []);
+  fs.rmSync(mode);
+  await recheck(true);
   // 비서는 자기가 맡은 요청의 사진만 열쇠로 받는다
   const key = (await call('POST', '/providers/muse/box', {})).body.token;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
