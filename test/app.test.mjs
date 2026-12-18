@@ -28,7 +28,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 before(async () => {
   google = await fakeGoogle();
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, BACKUP_POLL_MS: 40, FAKE_LOG: log, FAKE_MODE: mode } });
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
 after(() => { srv.kill(); google.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -579,6 +579,61 @@ test('작업 기록: 무엇이 성공·실패했는지 남고, 대화 내용은 
   assert.ok((await call('GET', '/logs?area=drive')).body.list.every((x) => x.area === 'drive'));
   assert.ok(!JSON.stringify(all.list).includes('가계부에 3월 1500 넣어줘')); // 대화 내용은 남기지 않는다
   assert.equal(typeof (await call('GET', '/state')).body.errorsToday, 'number');
+});
+test('폰 알림: 앱을 안 보고 있을 때만, 폰만 풀 수 있게 암호화해서 보낸다', async () => {
+  const crypto = await import('node:crypto');
+  const http = await import('node:http');
+  const ua = crypto.createECDH('prime256v1'); ua.generateKeys();
+  const auth = crypto.randomBytes(16);
+  const got = [];
+  const { key } = (await call('GET', '/push')).body;
+  const hm = (k, d) => crypto.createHmac('sha256', k).update(d).digest();
+  const srv = http.createServer(async (req, res) => {
+    const parts = []; for await (const c of req) parts.push(c);
+    const b = Buffer.concat(parts);
+    // 서명 확인
+    const [, t, k] = /^vapid t=([^,]+), k=(.+)$/.exec(req.headers.authorization);
+    assert.equal(k, key);
+    const [h, c, sig] = t.split('.');
+    const pub = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: Buffer.from(key, 'base64url').subarray(1, 33).toString('base64url'), y: Buffer.from(key, 'base64url').subarray(33).toString('base64url') }, format: 'jwk' });
+    assert.ok(crypto.verify('sha256', Buffer.from(h + '.' + c), { key: pub, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')));
+    assert.equal(JSON.parse(Buffer.from(c, 'base64url')).aud, 'http://127.0.0.1:4791');
+    // 내용 풀기 (RFC 8291)
+    const salt = b.subarray(0, 16), asPub = b.subarray(21, 21 + b[20]), ct = b.subarray(21 + b[20]);
+    const ikm = hm(hm(auth, ua.computeSecret(asPub)), Buffer.concat([Buffer.from('WebPush: info\0'), ua.getPublicKey(), asPub, Buffer.from([1])]));
+    const prk = hm(salt, ikm);
+    const d = crypto.createDecipheriv('aes-128-gcm', hm(prk, Buffer.from('Content-Encoding: aes128gcm\0\x01')).subarray(0, 16), hm(prk, Buffer.from('Content-Encoding: nonce\0\x01')).subarray(0, 12));
+    d.setAuthTag(ct.subarray(-16));
+    const plain = Buffer.concat([d.update(ct.subarray(0, -16)), d.final()]);
+    assert.equal(plain.at(-1), 2);
+    got.push(JSON.parse(plain.subarray(0, -1)));
+    res.writeHead(req.url === '/gone' ? 410 : 201); res.end();
+  }).listen(4791);
+  try {
+    const endpoint = 'http://127.0.0.1:4791/sub1';
+    assert.equal((await call('POST', '/push', { endpoint: 'https://evil.example/x', keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: auth.toString('base64url') } })).code, 400);
+    await call('POST', '/push', { endpoint, keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: auth.toString('base64url') }, test: true });
+    await until(() => got.length === 1);
+    assert.match(got[0].body, /알림이 켜졌어요/);
+    assert.equal((await call('GET', '/state')).body.pushOn.length, 1);
+    // 앱을 보고 있으면 보내지 않는다
+    await call('POST', '/presence', { id: 'phone', on: true });
+    const a = (await call('POST', '/rooms/main/messages', { text: '@제미나이 안녕' })).body;
+    await until(async () => (await msgs()).some((m) => m.id > a.id && m.author === 'gemini' && m.status === 'done'));
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(got.length, 1);
+    // 안 보고 있으면 보낸다
+    await call('POST', '/presence', { id: 'phone', on: false });
+    const b = (await call('POST', '/rooms/main/messages', { text: '@제미나이 다시 안녕' })).body;
+    await until(() => got.length === 2);
+    assert.match(got[1].body, /^제미나이: /);
+    assert.equal(got[1].room, 'main');
+    assert.ok(b.id);
+    // 끝난 구독은 지운다
+    await call('DELETE', '/push', { endpoint });
+    await call('POST', '/push', { endpoint: 'http://127.0.0.1:4791/gone', keys: { p256dh: ua.getPublicKey().toString('base64url'), auth: auth.toString('base64url') }, test: true });
+    await until(async () => (await call('GET', '/state')).body.pushOn.length === 0);
+  } finally { srv.close(); }
 });
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);

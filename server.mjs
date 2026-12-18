@@ -12,6 +12,7 @@ import { ABOUT, CalendarError, createCalendar, planText, readPlans } from './cal
 import { hideSecrets, hideForAI } from './privacy.mjs';
 import { PROVIDERS, provider } from './providers/index.mjs';
 import { LABEL, route } from './router.mjs';
+import { makeVapid, sendPush } from './push.mjs';
 import { check, findBin, killAll, run, stamp, deviceLogin, logout } from './runner.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -144,6 +145,7 @@ const VERSION = /ezongai-v\d+/.exec(fs.readFileSync(new URL('./public/sw.js', im
 const publicState = () => ({
   version: VERSION,
   errorsToday: q('SELECT count(*) n FROM logs WHERE ok=0 AND ts>?').get(Date.now() - 864e5).n,
+  pushOn: JSON.parse(kvGet('push') || '[]').map((x) => x.endpoint.slice(-24)),
   bots: getBots(), rooms: getRooms(), backup: backup.status(), calendar: calendar.status(),
   catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), quota: quotaBlocked(p.id)?.text, photos: canSee(p.id), docs: canRead(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: Number(kvGet('boxseen:' + p.id)) || 0 })),
 });
@@ -378,6 +380,41 @@ async function callBot(bot, room, askId, upToId, why, how = {}) {
   if (!getMsg(m.id)) return; // 도중에 방이 삭제됐을 수 있다
   saveMessage(m);
   if (m.status === 'done') followUp(m).catch((e) => log('server', { ok: false, what: '답 뒤 처리', detail: e.stack?.split('\n').slice(0, 3).join(' | ') }));
+  if (m.status === 'done' || m.status === 'error') notify(m);
+}
+
+/* ---------- 폰 알림: 앱을 보고 있지 않을 때 답이 오면 알려 준다 ---------- */
+const PUSH_HOSTS = /^https:\/\/(?:[\w-]+\.)*(?:push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com|push\.api\.chromecompat\.com)(?:[:/]|$)/;
+const vapid = (() => { let v = kvGet('vapid'); if (!v) { v = JSON.stringify(makeVapid()); kvSet('vapid', v); } return JSON.parse(v); })();
+const pushSubs = () => JSON.parse(kvGet('push') || '[]');
+const looking = new Map(); // 앱을 보고 있는 기기 -> 마지막으로 알린 시각
+const lookingNow = () => [...looking.values()].some((t) => Date.now() - t < 75e3);
+const pending = new Map(); // 방 -> {names, text, room, timer}
+function notify(m) {
+  if (process.env.PUSH_OFF || !pushSubs().length) return;
+  const room = getRoom(m.room);
+  if (!room) return;
+  const name = provider(m.author)?.name || getBots().find((b) => b.id === m.author)?.name || m.author;
+  const p = pending.get(m.room) || { names: [], room: m.room };
+  if (!p.names.includes(name)) p.names.push(name);
+  p.text = m.status === 'error' ? `답하지 못했어요: ${m.meta.error || ''}` : m.text;
+  p.title = room.name;
+  clearTimeout(p.timer); // AI끼리 이어서 답하면 한 번만 알린다
+  p.timer = setTimeout(() => { pending.delete(m.room); sendAll(p).catch(() => {}); }, Number(process.env.PUSH_WAIT_MS || 5000));
+  pending.set(m.room, p);
+}
+async function sendAll(p, force) {
+  if (lookingNow() && !force) return;
+  const who = p.names.length > 1 ? `${p.names.at(-1)} 외 ${p.names.length - 1}명` : p.names[0];
+  const body = `${who}: ${p.text.replace(/\s+/g, ' ').trim()}`.slice(0, 140);
+  const payload = { title: p.title, body, room: p.room, tag: 'room-' + p.room };
+  let gone = [];
+  for (const s of pushSubs()) {
+    const t0 = Date.now();
+    try { if ((await sendPush(s, payload, vapid, s.sub || 'mailto:admin@ezongai.kr')) === 'gone') { gone.push(s.endpoint); log('push', { ok: false, ms: Date.now() - t0, what: '알림', detail: '폰 알림 구독이 끝났어요. 앱에서 알림을 다시 켜 주세요.' }); } else log('push', { room: p.room, ms: Date.now() - t0, what: '알림 보냄', detail: who }); }
+    catch (e) { log('push', { room: p.room, ok: false, ms: Date.now() - t0, what: '알림', detail: e.message }); }
+  }
+  if (gone.length) { kvSet('push', JSON.stringify(pushSubs().filter((s) => !gone.includes(s.endpoint)))); pushState(); }
 }
 
 /* ---------- AI끼리 부탁하기, 구글 캘린더 ---------- */
@@ -656,6 +693,7 @@ function postAnswer(msg, text, pasted = false) {
   if (pasted) msg.meta.pasted = true;
   saveMessage(msg);
   followUp(msg).catch((e) => console.error(e));
+  notify(msg);
 }
 
 /* ---------- 로그인 ---------- */
@@ -816,6 +854,34 @@ async function api(req, res, url) {
   }
   if (key === 'POST /api/backup/run') { await readJson(req); await backupTry(() => backup.run()); return send({}); }
   if (key === 'DELETE /api/backup') { await backup.disconnect(); return send({}); }
+  // 폰 알림 켜기/끄기, 앱을 보고 있는지 알리기
+  if (key === 'GET /api/push') return send({ key: vapid.pub });
+  if (key === 'POST /api/push') {
+    const b = await readJson(req);
+    const endpoint = String(b.endpoint || '');
+    if (!(PUSH_HOSTS.test(endpoint) || (process.env.PUSH_TEST_URL && endpoint.startsWith(process.env.PUSH_TEST_URL))) || endpoint.length > 1000 || typeof b.keys?.p256dh !== 'string' || typeof b.keys?.auth !== 'string') throw new Bad(400, '알림 구독 정보가 올바르지 않아요.');
+    const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+    const subs = pushSubs().filter((s) => s.endpoint !== endpoint).slice(-9);
+    subs.push({ endpoint, keys: { p256dh: b.keys.p256dh.slice(0, 200), auth: b.keys.auth.slice(0, 100) }, sub: proto === 'https' ? `https://${req.headers.host}` : 'mailto:admin@ezongai.kr', ts: Date.now() });
+    kvSet('push', JSON.stringify(subs));
+    log('push', { what: '알림 켬', detail: new URL(endpoint).host });
+    pushState();
+    if (b.test) { const p = { names: ['이종AI'], text: '알림이 켜졌어요. 답이 오면 이렇게 알려 드릴게요.', title: '이종AI', room: '' }; sendAll(p, true).catch(() => {}); }
+    return send({});
+  }
+  if (key === 'DELETE /api/push') {
+    const b = await readJson(req);
+    kvSet('push', JSON.stringify(pushSubs().filter((s) => s.endpoint !== b.endpoint)));
+    log('push', { what: '알림 끔' });
+    pushState();
+    return send({});
+  }
+  if (key === 'POST /api/presence') {
+    const b = await readJson(req);
+    const id = String(b.id || '').slice(0, 40);
+    if (b.on) looking.set(id, Date.now()); else looking.delete(id);
+    return send({});
+  }
   // 작업 기록 보기: 최근 것부터. area로 종류를, err=1로 실패만 거른다.
   if (key === 'GET /api/logs') {
     const area = url.searchParams.get('area') || '';

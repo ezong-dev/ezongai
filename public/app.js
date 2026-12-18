@@ -280,6 +280,7 @@ function paintState() {
   $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.drive ? '캘린더·드라이브' : S.calendar.connected ? '캘린더만' : '꺼짐';
   $('#calBtn').classList.toggle('bad', !!S.calendar.error);
   if (calDlg.open) paintCal();
+  paintPush();
   $('#logBtn small').textContent = S.errorsToday ? `오늘 실패 ${S.errorsToday}` : '';
   $('#logBtn').classList.toggle('bad', !!S.errorsToday);
   $('#backupBtn small').textContent = backupState();
@@ -933,6 +934,42 @@ if (ios && !standalone) $('#install').hidden = false;
 $('#install').onclick = async () => {
   if (installEvent) { installEvent.prompt(); installEvent = null; $('#install').hidden = true; } else toast('공유 버튼을 누르고 ‘홈 화면에 추가’를 고르세요.');
 };
+/* ---------- 폰 알림: 앱을 닫아 둬도 답이 오면 알려 준다 ---------- */
+const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+let mySub = null; // 이 기기의 구독
+async function loadSub() { try { mySub = canPush ? await (await navigator.serviceWorker.ready).pushManager.getSubscription() : null; } catch { mySub = null; } paintPush(); }
+const pushIsOn = () => !!(mySub && S?.pushOn?.includes(mySub.endpoint.slice(-24)) && Notification.permission === 'granted');
+function paintPush() { if (S) $('#pushBtn small').textContent = pushIsOn() ? '켜짐' : '꺼짐'; }
+$('#pushBtn').onclick = guard(async () => {
+  if (!canPush) {
+    if (ios && !standalone) return alertDlg('아이폰은 홈 화면에 추가한 앱에서만 알림이 와요.\n\nSafari 아래 공유 버튼 → ‘홈 화면에 추가’를 누르고, 홈 화면의 이종AI 아이콘으로 열어서 다시 ‘폰 알림’을 눌러 주세요.');
+    return toast('이 브라우저는 알림을 지원하지 않아요.');
+  }
+  if (pushIsOn()) {
+    await api('DELETE', '/push', { endpoint: mySub.endpoint });
+    await mySub.unsubscribe().catch(() => {});
+    mySub = null; paintPush();
+    return toast('이 기기의 알림을 껐어요.');
+  }
+  const ok = await Notification.requestPermission();
+  if (ok !== 'granted') return toast(ios ? '알림이 막혀 있어요. 설정 → 알림 → 이종AI에서 허용해 주세요.' : '알림이 막혀 있어요. 브라우저 설정에서 허용해 주세요.');
+  const reg = await navigator.serviceWorker.ready;
+  const { key } = await api('GET', '/push');
+  mySub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)) });
+  const j = mySub.toJSON();
+  await api('POST', '/push', { endpoint: j.endpoint, keys: j.keys, test: true });
+  paintPush();
+  toast('알림을 켰어요. 시험 알림을 하나 보냈어요.');
+});
+function alertDlg(text) { const d = $('#alertDlg'); $('p', d).textContent = text; d.showModal(); }
+// 앱을 보고 있을 때는 알림을 보내지 않도록 서버에 알린다.
+const me = Math.random().toString(36).slice(2);
+const presence = (on) => fetch('/api/presence', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: me, on }) }).catch(() => {});
+setInterval(() => { if (S && !document.hidden) presence(true); }, 30e3);
+document.addEventListener('visibilitychange', () => { if (S) presence(!document.hidden); });
+addEventListener('pagehide', () => presence(false));
+navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.open && S?.rooms.some((r) => r.id === e.data.open)) { openRoom(e.data.open); drawer(false); } });
+
 if ('serviceWorker' in navigator) {
   // 새 버전이 깔리면, 쓰던 글이나 열린 창이 없을 때 한 번 새로고침해서 바로 보여 준다.
   const had = !!navigator.serviceWorker.controller;
@@ -940,4 +977,4 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
-start().catch((e) => { showLogin(); if (!/로그인/.test(e.message)) toast(e.message); });
+start().then(() => { loadSub(); presence(true); const o = new URLSearchParams(location.search).get('room'); if (o && S.rooms.some((r) => r.id === o)) openRoom(o); }).catch((e) => { showLogin(); if (!/로그인/.test(e.message)) toast(e.message); });
