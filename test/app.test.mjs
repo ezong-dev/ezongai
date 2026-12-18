@@ -515,6 +515,21 @@ test('문서: 글자를 뽑아 AI에게 건네고, 원본은 내려받기만 된
   assert.match(r.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''%EB%B3%B4/);
   assert.ok(Buffer.from(await r.arrayBuffer()).equals(fx('sample.docx')));
 });
+test('AI 친구 아이콘을 내가 고른 그림으로 바꾸고, 기본으로 되돌린다', async () => {
+  const png = testImage().data;
+  const set = (body, type = 'image/png') => fetch(U + '/api/friends/gemini/avatar', { method: 'POST', headers: { cookie, 'Content-Type': type }, body });
+  assert.equal((await fetch(U + '/api/friends/gemini/avatar', { method: 'POST', body: png })).status, 401);
+  assert.equal((await set(Buffer.from('not an image'))).status, 415);
+  assert.equal((await set(png)).status, 200);
+  const v = (await call('GET', '/state')).body.bots.find((b) => b.id === 'gemini').avatar;
+  assert.ok(v);
+  const r = await fetch(`${U}/api/avatars/gemini?v=${v}`, { headers: { cookie } });
+  assert.equal(r.headers.get('content-type'), 'image/png');
+  assert.ok(Buffer.from(await r.arrayBuffer()).equals(png));
+  await call('DELETE', '/friends/gemini/avatar');
+  assert.equal((await call('GET', '/state')).body.bots.find((b) => b.id === 'gemini').avatar, '');
+  assert.equal((await call('POST', '/friends/nobody/avatar', {})).code, 404);
+});
 test('화면 버전을 알려 줘서, 새로 배포되면 열린 앱이 새로고침한다', async () => {
   const v = (await call('GET', '/state')).body.version;
   assert.equal(v, /ezongai-v\d+/.exec(fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'))[0]);

@@ -94,7 +94,7 @@ q("UPDATE rooms SET name=? WHERE id='main' AND name='우리 단톡방'").run(ROO
 // 답변 도중 서버가 꺼졌던 메시지 정리
 q("UPDATE messages SET status='error', meta=json_set(meta,'$.error','서버가 다시 시작되어 답변이 끊겼어요.') WHERE status='streaming'").run();
 
-const rowBot = (r) => ({ id: r.id, name: r.name, aliases: JSON.parse(r.aliases), provider: r.provider, color: r.color, model: r.model, search: !!r.search, manual: provider(r.provider) ? !!provider(r.provider).manual : true });
+const rowBot = (r) => ({ id: r.id, name: r.name, aliases: JSON.parse(r.aliases), provider: r.provider, color: r.color, model: r.model, search: !!r.search, avatar: kvGet('avatarv:' + r.id) || '', manual: provider(r.provider) ? !!provider(r.provider).manual : true });
 const rowRoom = (r) => ({ id: r.id, name: r.name, bots: JSON.parse(r.bots), lead: r.lead });
 const rowMsg = (r) => ({ id: r.id, room: r.room, kind: r.kind, author: r.author, text: r.text, status: r.status, meta: JSON.parse(r.meta), ts: r.ts });
 const getBots = () => q('SELECT * FROM friends ORDER BY pos').all().map(rowBot);
@@ -805,6 +805,28 @@ async function api(req, res, url) {
     const room = getRoom(String(b.room || ''));
     addFriend(p, room ? [room] : []);
     return send({});
+  }
+  // AI 친구 아이콘: 내가 고른 그림으로 바꾼다 (기기에서 작게 줄여서 보낸다).
+  if ((m = /^\/api\/friends\/([\w-]+)\/avatar$/.exec(url.pathname))) {
+    if (!getBots().some((b) => b.id === m[1])) throw new Bad(404, '없는 AI 친구예요.');
+    if (req.method === 'DELETE') { q('DELETE FROM kv WHERE k IN (?,?)').run('avatar:' + m[1], 'avatarv:' + m[1]); pushState(); return send({}); }
+    if (req.method !== 'POST') throw new Bad(405, '잘못된 요청이에요.');
+    const parts = [];
+    let n = 0;
+    for await (const c of req) { n += c.length; if (n > 1e6) throw new Bad(413, '그림이 너무 커요.'); parts.push(c); }
+    const data = Buffer.concat(parts);
+    if (!imageType(data)) throw new Bad(415, '그림 파일만 쓸 수 있어요.');
+    kvSet('avatar:' + m[1], data.toString('base64'));
+    kvSet('avatarv:' + m[1], Date.now());
+    pushState();
+    return send({});
+  }
+  if ((m = /^\/api\/avatars\/([\w-]+)$/.exec(url.pathname)) && req.method === 'GET') {
+    const b64 = kvGet('avatar:' + m[1]);
+    if (!b64) throw new Bad(404, '아이콘이 없어요.');
+    const data = Buffer.from(b64, 'base64');
+    res.writeHead(200, { 'Content-Type': imageType(data), 'Cache-Control': 'private, max-age=31536000, immutable' });
+    return res.end(data);
   }
   if ((m = /^\/api\/friends\/([\w-]+)$/.exec(url.pathname))) {
     const bot = getBots().find((b) => b.id === m[1]);

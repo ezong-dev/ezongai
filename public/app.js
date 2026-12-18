@@ -113,7 +113,7 @@ function mentionHtml(text) {
 const bot = (id) => S.bots.find((b) => b.id === id) || S.catalog.find((b) => b.id === id) || { id, name: '삭제된 AI', color: 'slate' };
 const room = () => S.rooms.find((r) => r.id === roomId);
 const initial = (n) => [...n][0].toUpperCase();
-const avatar = (b) => h('span', { className: `av c-${b.color}`, ariaHidden: 'true' }, initial(b.name));
+const avatar = (b) => h('span', { className: `av c-${b.color}`, ariaHidden: 'true' }, b.avatar ? h('img', { src: `/api/avatars/${b.id}?v=${b.avatar}`, alt: '' }) : initial(b.name));
 const clock = (ts) => {
   const d = new Date(ts);
   const t = d.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
@@ -425,13 +425,22 @@ function paintShots() {
     h('p', {}, loading ? '올리고 있어요…' : docs.some((d) => d.cut) ? '파일이 길어서 AI에게는 앞부분만 전해져요.' : shots.length ? '사진 속 개인정보는 자동으로 가려지지 않아요.' : '파일 속 글자를 AI들이 읽고 답해요.'));
 }
 // 크기를 줄이고 다시 저장한다. 그러면 사진에 숨은 위치 정보도 지워진다.
-async function shrink(file) {
+async function shrink(file, max = 1600, crop = false) {
   const img = new Image();
   const src = URL.createObjectURL(file);
   try {
     img.src = src;
     await img.decode().catch(() => { throw new Error('이 사진은 열 수 없어요. JPG나 PNG로 바꿔서 올려 주세요.'); });
-    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    if (crop) { // 아이콘: 가운데를 정사각형으로 잘라 작게 줄인다
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const c = h('canvas', { width: max, height: max });
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, max, max);
+      g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, max, max);
+      return { blob: await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.9)) };
+    }
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
     const c = h('canvas', { width: Math.max(1, Math.round(img.naturalWidth * k)), height: Math.max(1, Math.round(img.naturalHeight * k)) });
     const g = c.getContext('2d');
     g.fillStyle = '#fff';
@@ -658,6 +667,18 @@ function paintFriends() {
           : h('p', {}, '서버 화면에서 위 명령어로 로그인하면 여기는 자동으로 연결돼요.'));
     }
     if (f) {
+      // 아이콘 바꾸기: 내 기기에 있는 그림을 고른다
+      const pick = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: act(async () => {
+        const file = pick.files[0];
+        pick.value = '';
+        if (!file) return;
+        const { blob } = await shrink(file, 192, true);
+        const r = await fetch(`/api/friends/${c.id}/avatar`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '아이콘을 바꾸지 못했어요.');
+        toast(`${c.name} 아이콘을 바꿨어요.`);
+      }) });
+      more.push(h('div', { className: 'acts icon-row' }, pick, h('button', { type: 'button', className: 'text', onclick: () => pick.click() }, '아이콘 바꾸기'),
+        f.avatar ? button('기본 아이콘으로', () => api('DELETE', `/friends/${c.id}/avatar`)) : null));
       if (!c.manual) {
         const set = (body) => act(() => api('PATCH', `/friends/${c.id}`, body));
         const opt = h('div', { className: 'opt' });
