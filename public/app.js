@@ -118,7 +118,7 @@ const clock = (ts) => {
   return h('time', {}, d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`);
 };
 function render(m) {
-  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text, m.meta.action === 'drive' && !S.calendar.drive ? h('button', { type: 'button', className: 'text', onclick: guard(allowDrive) }, S.calendar.connected ? ' 구글에서 허용' : ' 구글 연결 열기') : '');
+  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text, m.meta.action === 'drive' && !S.calendar.drive ? h('button', { type: 'button', className: 'text', onclick: guard(allowDrive) }, S.calendar.connected ? ' 구글에서 허용' : ' 구글 연동 열기') : '');
   if (m.kind === 'user') {
     const body = h('div', { className: 'body', innerHTML: (m.meta.files && m.text === '(사진)') || (m.meta.docs && m.text === '(파일)') ? '' : mentionHtml(m.text) });
     if (m.meta.docs) body.prepend(docsEl(m.meta.docs));

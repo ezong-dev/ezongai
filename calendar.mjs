@@ -82,7 +82,7 @@ export function createCalendar({ dir, onChange }) {
     return { ok: r.ok, ...(await r.json().catch(() => ({}))) };
   };
   async function token() {
-    if (!s.refresh) throw new CalendarError('구글이 연결돼 있지 않아요. 왼쪽 아래 구글 화면에서 연결해 주세요.');
+    if (!s.refresh) throw new CalendarError('구글이 연결돼 있지 않아요. 왼쪽 아래 구글 연동 화면에서 연결해 주세요.');
     if (access && access.until > Date.now()) return access.t;
     const r = await form('/token', { client_id: s.id, client_secret: s.secret, refresh_token: s.refresh, grant_type: 'refresh_token' });
     if (r.ok && r.access_token) { access = { t: r.access_token, until: Date.now() + Math.max(60, (r.expires_in || 3600) - 300) * 1e3 }; return access.t; }
@@ -96,7 +96,7 @@ export function createCalendar({ dir, onChange }) {
     const e = await r.json().catch(() => ({}));
     const why = `${e.error?.errors?.[0]?.reason || e.error?.status || ''} ${JSON.stringify(e.error?.details || '')}`;
     if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError('구글 클라우드에서 이 기능의 API가 아직 꺼져 있어요.');
-    if (r.status === 403 && /insufficient|PERMISSION_DENIED|ACCESS_TOKEN_SCOPE/i.test(why)) throw new CalendarError('구글 드라이브 권한이 없어요. 왼쪽 아래 구글 화면에서 드라이브 허용을 눌러 주세요.');
+    if (r.status === 403 && /insufficient|PERMISSION_DENIED|ACCESS_TOKEN_SCOPE/i.test(why)) throw new CalendarError('구글 드라이브 권한이 없어요. 왼쪽 아래 구글 연동 화면에서 드라이브 허용을 눌러 주세요.');
     if (r.status === 404) throw new CalendarError('그 파일을 찾지 못했어요. 지워졌거나 볼 권한이 없을 수 있어요.');
     throw new CalendarError(`구글에서 처리하지 못했어요. (${r.status} ${why.trim().slice(0, 80)})`);
   }
@@ -132,7 +132,7 @@ export function createCalendar({ dir, onChange }) {
     async finish({ state, code, error }) {
       const st = starts.get(String(state || ''));
       starts.delete(String(state || ''));
-      if (!st) throw new CalendarError('연결 요청이 오래됐어요. 왼쪽 아래 구글 화면에서 다시 연결해 주세요.');
+      if (!st) throw new CalendarError('연결 요청이 오래됐어요. 왼쪽 아래 구글 연동 화면에서 다시 연결해 주세요.');
       if (error) throw new CalendarError(error === 'access_denied' ? '구글 승인 화면에서 허용하지 않았어요.' : `구글이 연결을 거절했어요. (${error})`);
       const r = await form('/token', { code: String(code || ''), client_id: st.id, client_secret: st.secret, redirect_uri: st.back, grant_type: 'authorization_code' });
       if (!r.ok || !r.refresh_token) throw new CalendarError(r.error === 'invalid_client' ? '클라이언트 ID나 보안 비밀번호가 맞지 않아요.' : r.error === 'redirect_uri_mismatch' ? '구글 클라우드의 승인된 리디렉션 URI를 확인해 주세요.' : '구글 연결을 마치지 못했어요. 다시 해 주세요.');
