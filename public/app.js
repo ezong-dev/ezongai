@@ -106,7 +106,7 @@ function markdown(src) {
 }
 function mentionHtml(text) {
   const names = S.bots.flatMap((b) => [b.name, ...b.aliases]).concat(ALL).sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  return inline(text).replace(new RegExp(`(?<![A-Za-z0-9._/])@(${names.join('|')})`, 'gi'), '<span class="at">$&</span>');
+  return inline(text).replace(new RegExp(`(?<![A-Za-z0-9._/&])[@#](${names.join('|')})`, 'gi'), '<span class="at">$&</span>');
 }
 
 /* ---------- 메시지 ---------- */
@@ -325,14 +325,14 @@ const grow = () => { input.style.height = 'auto'; input.style.height = input.scr
 let pick = null; // {from, items, at}
 function closePicker() { pick = null; $('#picker').hidden = true; }
 function updatePicker() {
-  const m = /(?:^|[^A-Za-z0-9._])@([^\s@]*)$/.exec(input.value.slice(0, input.selectionStart));
+  const m = /(?:^|[^A-Za-z0-9._&])([@#])([^\s@#]*)$/.exec(input.value.slice(0, input.selectionStart));
   if (!m) return closePicker();
-  const w = m[1].toLowerCase();
+  const w = m[2].toLowerCase();
   const list = S.bots.filter((b) => room().bots.includes(b.id)).map((b) => ({ b, names: [b.name, ...b.aliases] }));
-  list.push({ b: { name: '모두', color: 'slate' }, names: ALL });
+  if (m[1] === '@') list.push({ b: { name: '모두', color: 'slate' }, names: ALL });
   const items = list.filter((x) => x.names.some((n) => n.toLowerCase().startsWith(w))).map((x) => x.b);
   if (!items.length) return closePicker();
-  pick = { from: input.selectionStart - m[1].length - 1, items, at: 0 };
+  pick = { from: input.selectionStart - m[2].length - 1, items, at: 0, mark: m[1] };
   paintPicker();
 }
 function paintPicker() {
@@ -340,9 +340,9 @@ function paintPicker() {
   $('#picker').hidden = false;
 }
 function choose(i) {
-  const { from, items } = pick;
+  const { from, items, mark } = pick;
   const end = input.selectionStart;
-  input.setRangeText(`@${items[i].name} `, from, end, 'end');
+  input.setRangeText(`${mark}${items[i].name} `, from, end, 'end');
   closePicker();
   input.focus();
   grow();

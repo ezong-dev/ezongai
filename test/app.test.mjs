@@ -173,9 +173,12 @@ test('@모두에는 뮤즈와 피클이 답하지 않는다', async () => {
   assert.equal((await got()).length, 2);
   await call('PATCH', '/rooms/main', { bots });
 });
-test('"@모두 … 전화는 피클 시켜": AI들이 먼저 답하고, 그 답을 들고 피클이 이어서 한다', async () => {
+test('"@모두 … #피클 전화해 줘": AI들이 먼저 답하고, 그 답을 들고 피클이 이어서 한다', async () => {
+  const plain = (await call('POST', '/rooms/main/messages', { text: '@모두 그냥 피클 얘기' })).body; // #이 없으면 피클을 부르지 않는다
+  await until(async () => (await msgs()).filter((m) => m.id > plain.id && m.kind === 'bot' && m.status === 'done').length === 2);
+  assert.ok(!(await msgs()).some((m) => m.id > plain.id && m.author === 'pickle'));
   const last = (await msgs()).at(-1).id;
-  await call('POST', '/rooms/main/messages', { text: '@모두 내일 안반데기 입산통제 확인해 봐 그리고 담당자 전화는 피클 시켜' });
+  await call('POST', '/rooms/main/messages', { text: '@모두 내일 안반데기 입산통제 확인해 봐 그리고 담당자 전화는 #피클 해 줘' });
   const got = () => msgs().then((l) => l.filter((m) => m.id > last && m.kind === 'bot'));
   const p = await until(async () => (await got()).find((m) => m.author === 'pickle'));
   const l = await got();
@@ -183,6 +186,7 @@ test('"@모두 … 전화는 피클 시켜": AI들이 먼저 답하고, 그 답�
   assert.ok(l.filter((m) => m.author !== 'pickle').every((m) => m.status === 'done' && m.id < p.id)); // 다른 AI가 다 답한 뒤
   assert.match(p.meta.request, /참고:\n\[제미나이\]/);
   assert.ok(!(await got()).some((m) => m.author === 'muse'));
+  assert.equal((await got()).filter((m) => m.author === 'pickle').length, 1);
 });
 test('답장은 이름을 안 써도 그 말을 한 AI에게 간다', async () => {
   const send = (text, reply) => call('POST', '/rooms/main/messages', { text, reply });
@@ -376,11 +380,14 @@ test('AI끼리 부탁: 챗GPT가 제미나이에게 물어 받은 답으로 마�
   fs.rmSync(path.join(tmp, 'gpt-always'));
   const c = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 예약해 줘' })).body;
   await until(async () => (await msgs()).some((m) => m.id > c.id && m.text.includes('부탁을 피클에게 전하지 못했어요')));
-  // "피클이 못 본대, 네가 정리해서 전화시켜": @ 없이 이름만 말해도 부탁할 수 있고, 정리한 내용이 같이 간다
+  // "#피클": AI가 피클에게 부탁할 수 있고, 정리한 내용이 같이 간다. 피클에게는 한 번만 간다.
   fs.writeFileSync(says, '정리했어요: 산림과 033-000-0000\n[부탁 @피클] 담당자에게 전화해 줘');
-  const d = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 피클이 못 본대 네가 종합해서 알아서 전화시켜' })).body;
+  const d = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 네가 종합해서 #피클 시켜' })).body;
   const p = await until(async () => (await after(d.id)).find((m) => m.author === 'pickle'));
-  assert.match(p.meta.request, /^\[챗GPT의 부탁\] 담당자에게 전화해 줘\n\n챗GPT이\(가\) 정리한 내용:\n정리했어요: 산림과 033-000-0000/);
+  assert.match(p.meta.request, /참고:\n\[챗GPT\] 정리했어요: 산림과 033-000-0000/);
+  assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).system, /#피클\(으\)로 다음 차례를 정해 두었다/);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal((await after(d.id)).filter((m) => m.author === 'pickle').length, 1);
   fs.rmSync(says);
 });
 test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 일정은 확인을 눌러야 들어간다', async () => {
