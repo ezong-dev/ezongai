@@ -59,6 +59,23 @@ db.exec(`
 `);
 const q = (sql) => db.prepare(sql);
 for (const c of ['name TEXT', 'text TEXT']) try { db.exec('ALTER TABLE files ADD COLUMN ' + c); } catch { /* 이미 있다 */ } // 올린 문서의 이름과 뽑은 글자
+// 예전 한도(30만 자)에 잘려 저장된 문서는 보관해 둔 원본에서 글자를 다시 뽑는다.
+(async () => {
+  for (const f of q('SELECT id, name, data, text FROM files WHERE name IS NOT NULL AND text IS NOT NULL').all()) {
+    if (f.text.length !== 300000) continue;
+    try {
+      const got = await readDoc(f.name, Buffer.from(f.data));
+      if (got.text.length <= f.text.length) continue;
+      q('UPDATE files SET text=? WHERE id=?').run(got.text, f.id);
+      for (const r of q("SELECT id, meta FROM messages WHERE meta LIKE ?").all(`%${f.id}%`)) {
+        const meta = JSON.parse(r.meta);
+        for (const d of meta.docs || []) if (d.id === f.id) d.chars = got.text.length;
+        q('UPDATE messages SET meta=? WHERE id=?').run(JSON.stringify(meta), r.id);
+      }
+      console.log(`잘렸던 문서를 다시 읽었어요: ${f.text.length} → ${got.text.length}자`);
+    } catch (e) { console.error(e); }
+  }
+})();
 q('DELETE FROM files WHERE (msg IS NULL AND ts<?) OR (msg IS NOT NULL AND msg NOT IN (SELECT id FROM messages))').run(Date.now() - 86400e3); // 올리기만 하고 안 보낸 사진
 const kvGet = (k) => q('SELECT v FROM kv WHERE k=?').get(k)?.v;
 const kvSet = (k, v) => q('INSERT INTO kv VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k, String(v));
