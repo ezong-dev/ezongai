@@ -187,6 +187,11 @@ test('"@모두 … #피클 전화해 줘": AI들이 먼저 답하고, 그 답을
   assert.match(p.meta.request, /참고:\n\[제미나이\]/);
   assert.ok(!(await got()).some((m) => m.author === 'muse'));
   assert.equal((await got()).filter((m) => m.author === 'pickle').length, 1);
+  // 답장으로 "다시 피클한테 부탁해봐"라고 해도 통한다
+  const g = (await got()).find((m) => m.author === 'gemini');
+  const r = (await call('POST', '/rooms/main/messages', { text: '다시 피클한테 부탁해봐', reply: g.id })).body;
+  const p2 = await until(async () => (await msgs()).find((m) => m.id > r.id && m.author === 'pickle'));
+  assert.ok((await msgs()).some((m) => m.id > r.id && m.id < p2.id && m.author === 'gemini' && m.status === 'done'));
 });
 test('답장은 이름을 안 써도 그 말을 한 AI에게 간다', async () => {
   const send = (text, reply) => call('POST', '/rooms/main/messages', { text, reply });

@@ -180,6 +180,12 @@ export function hashNames(text, bots) {
   const re = new RegExp(`(?<![A-Za-z0-9._&/])#(${names.map((n) => esc(n[0])).join('|')})`, 'gi');
   const out = [];
   for (const m of text.matchAll(re)) { const id = names.find((n) => n[0] === m[1].toLowerCase())[1]; if (!out.includes(id)) out.push(id); }
+  // "피클한테 부탁해봐", "피클 시켜", "피클에게 넘겨"처럼 일을 넘기라는 말도 같은 뜻으로 본다. 이름만 나온 말("피클 먹고 싶다")은 아니다.
+  const verb = '(?:다시\\s*|좀\\s*|바로\\s*|직접\\s*)*(?:부탁|시켜|시키|맡겨|맡기|넘겨|넘기|전달|전해|전화|연락|물어|요청)';
+  for (const [n, id] of names) {
+    if (out.includes(id)) continue;
+    if (new RegExp(`(?<![A-Za-z0-9가-힣._@#])${esc(n)}(?:한테|에게|더러|께|보고|이|가|도)?\\s*${verb}`, 'i').test(text)) out.push(id);
+  }
   return out;
 }
 const OBJ = /^(?:한테서?|에게서?|께(?!서)|더러|이랑|랑|하고|와|과|의|를|을)(?=$|[\s.,!?~)」』"'])/;
