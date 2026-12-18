@@ -118,10 +118,10 @@ const clock = (ts) => {
   return h('time', {}, d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`);
 };
 function render(m) {
-  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text);
+  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text, m.meta.action === 'drive' && !S.calendar.drive ? h('button', { type: 'button', className: 'text', onclick: guard(allowDrive) }, S.calendar.connected ? ' 구글에서 허용' : ' 캘린더 열기') : '');
   if (m.kind === 'user') {
     const body = h('div', { className: 'body', innerHTML: (m.meta.files && m.text === '(사진)') || (m.meta.docs && m.text === '(파일)') ? '' : mentionHtml(m.text) });
-    if (m.meta.docs) body.prepend(h('div', { className: 'docs' }, ...m.meta.docs.map((d) => h('a', { href: `/api/files/${d.id}`, download: d.name }, h('span', {}, d.name), h('small', {}, kb(d.size))))));
+    if (m.meta.docs) body.prepend(docsEl(m.meta.docs));
     if (m.meta.files) body.prepend(photos(m.meta.files));
     if (m.meta.reply) body.prepend(h('button', { type: 'button', className: 'quote', onclick: () => jumpTo(m.meta.reply.id) }, h('b', {}, `${bot(m.meta.reply.author).name}에게 답장`), h('span', {}, plain(m.meta.reply.text))));
     const notes = [];
@@ -152,13 +152,29 @@ function render(m) {
     if (m.status === 'error') body.append(h('p', { className: 'err' }, m.meta.error));
     if (m.status === 'stopped') body.append(h('p', { className: 'wait' }, '답변을 중지했어요.'));
     if (m.meta.note) body.append(h('p', { className: 'wait' }, m.meta.note));
+    if (m.meta.docs?.length) body.append(docsEl(m.meta.docs));
     if (m.meta.plans?.length) body.append(plansEl(m));
+    if (m.meta.edits?.length) body.append(editsEl(m));
     if (m.meta.links?.length) body.append(h('ul', { className: 'links' }, ...m.meta.links.map((l) => h('li', {}, h('a', { href: l.url, target: '_blank', rel: 'noopener noreferrer' }, l.title)))));
     if (m.status === 'streaming') foot.append(h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/stop`, {})) }, '중지'));
     else if (m.text) foot.append(h('button', { className: 'text', onclick: () => setReply(m) }, '답장'), h('button', { className: 'text', onclick: () => copy(m.text, '답변을 복사했어요.') }, '복사'));
     if (m.meta.pasted) foot.append('직접 옮긴 답');
   }
   return h('li', { className: `msg bot c-${b.color}` }, avatar(b), h('div', {}, h('div', { className: 'who' }, h('b', {}, b.name), clock(m.ts), m.meta.why ? h('span', { className: 'why' }, `${m.meta.why} 담당으로 고름`) : m.meta.via ? h('span', { className: 'why' }, m.meta.via) : null), body, foot));
+}
+// 첨부 파일. 드라이브에서 가져온 것은 드라이브에서 열고, 나머지는 내려받는다.
+const docsEl = (list) => h('div', { className: 'docs' }, ...list.map((d) => h('a', d.link ? { href: d.link, target: '_blank', rel: 'noopener noreferrer' } : { href: `/api/files/${d.id}`, download: d.name }, h('span', {}, d.name), h('small', {}, d.link ? '드라이브' : kb(d.size)))));
+// AI가 제안한 시트 수정. 내가 확인을 눌러야 구글 시트에 들어간다.
+function editsEl(m) {
+  const done = { done: '시트에 반영했어요', no: '반영하지 않았어요', busy: '시트에 반영하는 중…' };
+  return h('ul', { className: 'plans' }, ...m.meta.edits.map((e, i) => h('li', {},
+    h('b', {}, e.op === 'write' ? `시트 덮어쓰기 · ${e.range}부터` : `시트 행 추가 · ${e.range}`), h('span', {}, `${e.rows.length}행 × ${Math.max(...e.rows.map((r) => r.length))}열`),
+    h('div', { className: 'grid' }, h('table', {}, ...e.rows.slice(0, 6).map((r) => h('tr', {}, ...r.slice(0, 8).map((c) => h('td', {}, c)))))), e.rows.length > 6 ? h('small', {}, `… ${e.rows.length - 6}행 더`) : null,
+    e.error ? h('p', { className: 'err' }, e.error) : null,
+    e.state === 'wait' ? h('div', { className: 'acts' },
+      h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/edits/${i}`, { ok: false })) }, '취소'),
+      h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast('구글 시트에 반영했어요.'); }) }, '확인'))
+      : h('small', {}, done[e.state] || '', e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, ' 시트 열기') : ''))));
 }
 // AI가 제안한 일정. 내가 확인을 눌러야 구글 캘린더에 들어간다.
 const day = (x) => (x ? `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8))}${x.time ? ' ' + x.time : ''}` : '');
@@ -257,7 +273,7 @@ function paintState() {
     const more = h('button', { type: 'button', className: 'more', ariaLabel: `${r.name} 메뉴`, 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); roomMenu(r, more); } }, dots());
     return h('li', { 'data-id': r.id }, b, more);
   }));
-  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.connected ? '연결됨' : '꺼짐';
+  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.drive ? '캘린더·드라이브' : S.calendar.connected ? '연결됨' : '꺼짐';
   $('#calBtn').classList.toggle('bad', !!S.calendar.error);
   if (calDlg.open) paintCal();
   $('#backupBtn small').textContent = backupState();
@@ -698,6 +714,8 @@ function paintCal(force) {
   if (c.error) out.push(h('p', { className: 'bad' }, c.error));
   if (c.connected) {
     out.push(h('p', {}, '연결돼 있어요. 단톡방 AI 누구든 일정 이야기가 나오면 내 캘린더를 보고 답해요.'),
+      c.drive ? h('p', {}, '구글 드라이브도 연결돼 있어요. AI가 파일을 찾아 읽고, 구글 시트는 확인을 눌러야 고쳐요.')
+        : h('div', { className: 'acts' }, h('p', { className: 'hint' }, 'AI가 구글 드라이브 파일을 찾아 읽고 시트를 고치게 하려면 한 번 허용해 주세요.'), h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, allowDrive) }, '드라이브 허용')),
       h('p', { className: 'hint' }, 'AI가 일정을 넣거나 고치자고 하면 메시지 아래에 확인 버튼이 생겨요. 내가 확인을 눌러야 캘린더에 들어가요. 삭제는 하지 않아요.'),
       h('div', { className: 'acts' }, calStop
         ? h('button', { type: 'button', className: 'text danger', onclick: act(async () => { calStop = false; await api('DELETE', '/calendar'); toast('구글 캘린더 연결을 끊었어요.'); }) }, '정말 해제하기')
@@ -718,6 +736,11 @@ function paintCal(force) {
       }) }, '구글에서 승인하기')));
   }
   $('.body', calDlg).replaceChildren(...out);
+}
+// 드라이브 권한 더하기: 구글 승인 화면에 다녀오면 끝난다. 구글이 아직 연결 전이면 캘린더 창을 연다.
+async function allowDrive() {
+  if (!S.calendar.connected) { $('#calBtn').click(); return; }
+  location.href = (await api('POST', '/calendar/connect', { drive: true })).url;
 }
 $('#calBtn').onclick = () => { calStop = false; $('.err', calDlg).hidden = true; drawer(false); paintCal(true); calDlg.showModal(); };
 // 구글 승인을 마치고 돌아왔을 때
@@ -765,7 +788,7 @@ async function start() {
   grow();
   connect();
   if (calBack !== null && calBack !== 'used') {
-    if (calBack === 'ok') toast('구글 캘린더를 연결했어요.');
+    if (calBack === 'ok') toast(S.calendar.drive ? '구글 캘린더와 드라이브를 연결했어요.' : '구글 캘린더를 연결했어요.');
     else { paintCal(true); calDlg.showModal(); const p = $('.err', calDlg); p.textContent = calBack; p.hidden = false; }
   }
 }

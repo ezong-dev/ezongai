@@ -13,7 +13,7 @@ export async function fakeGoogle() {
     if (u.pathname === '/device/code') { g.scope = f.get('scope'); return send({ device_code: 'd', user_code: 'ABCD-EFGH', verification_url: 'https://www.google.com/device', expires_in: 60, interval: 1 }); }
     if (u.pathname === '/token') {
       if (f.get('grant_type') === 'refresh_token') return g.revoked ? send({ error: 'invalid_grant' }, 400) : send({ access_token: 'at' });
-      if (f.get('grant_type') === 'authorization_code') { g.code = f.get('code'); g.redirect = f.get('redirect_uri'); return f.get('client_secret') === 'wrong-secret-1' ? send({ error: 'invalid_client' }, 401) : send({ access_token: 'at', refresh_token: 'crt', scope: 'https://www.googleapis.com/auth/calendar.events' }); }
+      if (f.get('grant_type') === 'authorization_code') { g.code = f.get('code'); g.redirect = f.get('redirect_uri'); return f.get('client_secret') === 'wrong-secret-1' ? send({ error: 'invalid_client' }, 401) : send({ access_token: 'at', refresh_token: 'crt', scope: g.grant || 'https://www.googleapis.com/auth/calendar.events' }); }
       return g.polls++ < 2 ? send({ error: 'authorization_pending' }, 428) : send({ access_token: 'at', refresh_token: 'rt' });
     }
     if (u.pathname === '/revoke') return send({});
@@ -26,6 +26,27 @@ export async function fakeGoogle() {
       return send({ id: file.id, md5Checksum: g.broken ? 'x' : md5 });
     }
     if (req.headers.authorization !== 'Bearer at') return send({}, 401);
+    // 드라이브와 시트 (g.dfiles: 아이디 -> {name, mimeType, text 또는 sheets})
+    const df = /^\/drive\/v3\/files\/([\w-]+)(\/export)?$/.exec(u.pathname);
+    if (df && g.dfiles) {
+      const f = g.dfiles[df[1]];
+      if (!f) return send({ error: { code: 404 } }, 404);
+      if (df[2] || u.searchParams.get('alt') === 'media') { res.writeHead(200); return res.end(f.text); }
+      return send({ id: df[1], name: f.name, mimeType: f.mimeType, size: String((f.text || '').length), modifiedTime: '2026-12-01T00:00:00Z', webViewLink: 'https://docs.google.com/x/' + df[1] });
+    }
+    if (u.pathname === '/drive/v3/files' && /fullText contains/.test(u.searchParams.get('q') || '')) {
+      g.searched = u.searchParams.get('q');
+      return send({ files: Object.entries(g.dfiles || {}).map(([id, f]) => ({ id, name: f.name, mimeType: f.mimeType, modifiedTime: '2026-12-01T00:00:00Z' })) });
+    }
+    const sh = /^\/v4\/spreadsheets\/([\w-]+)(?:\/values\/([^/:]+)(:append)?)?$/.exec(u.pathname);
+    if (sh) {
+      const f = g.dfiles?.[sh[1]];
+      if (!f) return send({ error: { code: 404 } }, 404);
+      if (!sh[2]) return send({ sheets: Object.keys(f.sheets).map((title) => ({ properties: { title } })) });
+      if (req.method === 'GET') return send({ values: f.sheets[decodeURIComponent(sh[2]).replace(/^'|'$/g, '')] || [] });
+      g.sheetWrites = [...(g.sheetWrites || []), { range: decodeURIComponent(sh[2]), append: !!sh[3], how: u.searchParams.get('valueInputOption'), values: JSON.parse(body).values }];
+      return send({});
+    }
     const ev = /^\/calendar\/v3\/calendars\/primary\/events(?:\/([^/]+))?$/.exec(u.pathname);
     if (ev) {
       g.events ??= [];

@@ -28,7 +28,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 before(async () => {
   google = await fakeGoogle();
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, BACKUP_POLL_MS: 40, FAKE_LOG: log, FAKE_MODE: mode } });
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, BACKUP_POLL_MS: 40, FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
 after(() => { srv.kill(); google.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -360,7 +360,7 @@ test('AI끼리 부탁: 챗GPT가 제미나이에게 물어 받은 답으로 마�
   fs.writeFileSync(path.join(tmp, 'gpt-always'), '');
   const b = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 계속 물어봐' })).body;
   await until(async () => (await msgs()).some((m) => m.id > b.id && m.text.startsWith('AI끼리 주고받기가 길어져서')), 15000);
-  assert.equal((await after(b.id)).filter((m) => m.author === 'gemini').length, 4);
+  assert.equal((await after(b.id)).filter((m) => m.author === 'gemini').length, 6);
   fs.writeFileSync(says, '[부탁 @피클] 전화해 줘');
   fs.rmSync(path.join(tmp, 'gpt-always'));
   const c = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 예약해 줘' })).body;
@@ -420,6 +420,42 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   assert.deepEqual(got.map((p) => p.state), ['done', 'no']);
   assert.equal(got[0].id, 'new2');
   assert.equal((await call('POST', `/messages/${g.id}/plans/9`, { ok: true })).code, 404);
+  // 구글 링크를 붙였는데 드라이브 권한이 없으면 허용 버튼을 띄운다
+  const l0 = (await call('POST', '/rooms/main/messages', { text: '이거 봐줘 https://docs.google.com/spreadsheets/d/sheet1abcdefghij/edit' })).body;
+  await until(async () => (await msgs()).some((m) => m.id > l0.id && m.kind === 'system' && m.meta.action === 'drive'));
+  // 드라이브 허용: 저장된 열쇠로 다시 승인만 받는다
+  const du = new URL((await call('POST', '/calendar/connect', { drive: true })).body.url);
+  assert.equal(du.searchParams.get('client_id'), 'web-1.apps.googleusercontent.com');
+  assert.match(du.searchParams.get('scope'), /calendar\.events .*drive\.readonly .*spreadsheets/);
+  assert.match(await back(du, '&code=c2'), /드라이브·시트 권한에 체크하지 않았어요/); // 일부만 허용
+  assert.equal((await st()).drive, false);
+  google.grant = du.searchParams.get('scope');
+  assert.equal(await back(await (async () => new URL((await call('POST', '/calendar/connect', { drive: true })).body.url))(), '&code=c3'), '/?calendar=ok');
+  assert.equal((await st()).drive, true);
+  google.dfiles = { sheet1abcdefghij: { name: '가계부', mimeType: 'application/vnd.google-apps.spreadsheet', sheets: { 매출: [['월', '금액'], ['1월', '1,200']] } } };
+  // AI가 드라이브에서 찾고, 열어 보고, 시트 수정을 제안한다
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '찾아볼게요.\n[드라이브 검색] 가계부');
+  fs.writeFileSync(path.join(tmp, 'gpt-next'), '열어볼게요.\n[드라이브 읽기 #sheet1abcdefghij]\n===\n3월을 넣을게요.\n[시트 행추가 #sheet1abcdefghij 매출]\n3월,"1,500"\n[끝]');
+  const dr = (await call('POST', '/rooms', {})).body.id;
+  const drMsgs = async () => (await call('GET', `/rooms/${dr}/messages`)).body.list;
+  const d0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 가계부에 3월 1500 넣어줘' })).body;
+  const ed = await until(async () => (await drMsgs()).find((m) => m.id > d0.id && m.meta.edits));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.match(google.searched, /name contains '가계부'/);
+  const after2 = (await drMsgs()).filter((m) => m.id > d0.id);
+  assert.ok(after2.some((m) => m.kind === 'system' && /구글 드라이브에서 '가계부'을\(를\) 찾았어요\. \(1개\)/.test(m.text)));
+  const opened = after2.find((m) => m.meta.docs);
+  assert.deepEqual(opened.meta.docs.map((x) => [x.name, x.link]), [['가계부.csv', 'https://docs.google.com/x/sheet1abcdefghij']]);
+  const glog = fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.match(glog.at(-2).prompt, /가계부 \(구글 시트, 2026-12-01 수정\) #sheet1abcdefghij/);
+  assert.match(glog.at(-1).prompt, /\[시트: 매출\]\n월,금액\n1월,"1,200"/);
+  assert.equal(ed.text, '3월을 넣을게요.');
+  assert.deepEqual(ed.meta.edits.map((x) => [x.op, x.range, x.rows, x.state]), [['append', '매출', [['3월', '1,500']], 'wait']]);
+  assert.equal(google.sheetWrites, undefined); // 확인 전에는 고치지 않는다
+  assert.equal((await call('POST', `/messages/${ed.id}/edits/0`, { ok: true })).code, 200);
+  assert.deepEqual(google.sheetWrites, [{ range: '매출', append: true, how: 'USER_ENTERED', values: [['3월', '1,500']] }]);
+  assert.equal((await call('POST', `/messages/${ed.id}/edits/0`, { ok: true })).code, 409);
+  await call('DELETE', `/rooms/${dr}`);
   await call('DELETE', '/calendar');
   assert.equal((await st()).connected, false);
   assert.ok(!fs.existsSync(path.join(tmp, 'data/calendar.json')));

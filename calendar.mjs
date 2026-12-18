@@ -8,6 +8,9 @@ const PAGE = process.env.GOOGLE_AUTH_PAGE || 'https://accounts.google.com/o/oaut
 const AUTH = process.env.GOOGLE_AUTH_URL || 'https://oauth2.googleapis.com';
 const API = process.env.GOOGLE_API_URL || 'https://www.googleapis.com';
 const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+// 드라이브: 모든 파일 보기 + 구글 시트 고치기. 지우기·옮기기 권한은 받지 않는다.
+export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/spreadsheets'];
+const SHEETS = process.env.GOOGLE_SHEETS_URL || 'https://sheets.googleapis.com';
 const TZ = 'Asia/Seoul';
 const DAY = 864e5;
 export class CalendarError extends Error {}
@@ -79,12 +82,23 @@ export function createCalendar({ dir, onChange }) {
     return { ok: r.ok, ...(await r.json().catch(() => ({}))) };
   };
   async function token() {
-    if (!s.refresh) throw new CalendarError('구글 캘린더가 연결돼 있지 않아요.');
+    if (!s.refresh) throw new CalendarError('구글이 연결돼 있지 않아요. 캘린더 화면에서 연결해 주세요.');
     if (access && access.until > Date.now()) return access.t;
     const r = await form('/token', { client_id: s.id, client_secret: s.secret, refresh_token: s.refresh, grant_type: 'refresh_token' });
     if (r.ok && r.access_token) { access = { t: r.access_token, until: Date.now() + Math.max(60, (r.expires_in || 3600) - 300) * 1e3 }; return access.t; }
     if (r.error === 'invalid_grant') { delete s.refresh; s.error = '구글 캘린더 연결이 풀렸어요. 다시 연결해 주세요.'; save(); throw new CalendarError(s.error); }
     throw new CalendarError('구글에 로그인하지 못했어요. 잠시 뒤 다시 해 주세요.');
+  }
+  // 구글 API 하나를 부른다. raw면 내용을 그대로 돌려준다.
+  async function google(url, opt = {}, raw = false) {
+    const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + await token(), ...(opt.body && { 'Content-Type': 'application/json' }) }, signal: AbortSignal.timeout(60e3) });
+    if (r.ok) return raw ? Buffer.from(await r.arrayBuffer()) : r.json();
+    const e = await r.json().catch(() => ({}));
+    const why = `${e.error?.errors?.[0]?.reason || e.error?.status || ''} ${JSON.stringify(e.error?.details || '')}`;
+    if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError('구글 클라우드에서 이 기능의 API가 아직 꺼져 있어요.');
+    if (r.status === 403 && /insufficient|PERMISSION_DENIED|ACCESS_TOKEN_SCOPE/i.test(why)) throw new CalendarError('구글 드라이브 권한이 없어요. 캘린더 화면에서 드라이브 허용을 눌러 주세요.');
+    if (r.status === 404) throw new CalendarError('그 파일을 찾지 못했어요. 지워졌거나 볼 권한이 없을 수 있어요.');
+    throw new CalendarError(`구글에서 처리하지 못했어요. (${r.status} ${why.trim().slice(0, 80)})`);
   }
   async function call(p, opt = {}) {
     const r = await fetch(API + '/calendar/v3/calendars/primary' + p, { ...opt, headers: { Authorization: 'Bearer ' + await token(), ...(opt.body && { 'Content-Type': 'application/json' }) }, signal: AbortSignal.timeout(30e3) });
@@ -99,16 +113,20 @@ export function createCalendar({ dir, onChange }) {
   const nextDay = (d) => new Date(+new Date(d + 'T00:00:00Z') + DAY).toISOString().slice(0, 10);
 
   return {
-    status: () => ({ connected: !!s.refresh, ...(s.error && { error: s.error }) }),
+    status: () => ({ connected: !!s.refresh, drive: !!s.refresh && DRIVE_SCOPES.every((x) => (s.scopes || '').includes(x)), ...(s.error && { error: s.error }) }),
+    google, api: API, sheets: SHEETS,
     // 1단계: 구글 승인 화면 주소를 만든다. back은 승인 뒤 돌아올 이 앱의 주소.
-    begin({ id, secret, back }) {
+    begin({ id, secret, back, drive }) {
+      // 드라이브 권한만 더할 때는 저장해 둔 열쇠를 그대로 쓴다.
+      if (drive && s.refresh && !id) ({ id, secret } = s);
       id = String(id || '').trim(); secret = String(secret || '').trim();
       if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(id)) throw new CalendarError('클라이언트 ID를 확인해 주세요. ….apps.googleusercontent.com 으로 끝나요.');
       if (secret.length < 10 || /\s/.test(secret)) throw new CalendarError('클라이언트 보안 비밀번호를 확인해 주세요.');
       for (const [k, v] of starts) if (Date.now() - v.at > 15 * 60e3) starts.delete(k);
       const state = crypto.randomBytes(24).toString('base64url');
-      starts.set(state, { id, secret, back, at: Date.now() });
-      return { url: `${PAGE}?${new URLSearchParams({ client_id: id, redirect_uri: back, response_type: 'code', scope: SCOPE, access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false', state })}` };
+      const scope = [SCOPE, ...(drive || this.status().drive ? DRIVE_SCOPES : [])].join(' ');
+      starts.set(state, { id, secret, back, scope, at: Date.now() });
+      return { url: `${PAGE}?${new URLSearchParams({ client_id: id, redirect_uri: back, response_type: 'code', scope, access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false', state })}` };
     },
     // 2단계: 구글이 돌려보낸 코드를 연결 정보로 바꾼다.
     async finish({ state, code, error }) {
@@ -118,8 +136,10 @@ export function createCalendar({ dir, onChange }) {
       if (error) throw new CalendarError(error === 'access_denied' ? '구글 승인 화면에서 허용하지 않았어요.' : `구글이 연결을 거절했어요. (${error})`);
       const r = await form('/token', { code: String(code || ''), client_id: st.id, client_secret: st.secret, redirect_uri: st.back, grant_type: 'authorization_code' });
       if (!r.ok || !r.refresh_token) throw new CalendarError(r.error === 'invalid_client' ? '클라이언트 ID나 보안 비밀번호가 맞지 않아요.' : r.error === 'redirect_uri_mismatch' ? '구글 클라우드의 승인된 리디렉션 URI를 확인해 주세요.' : '구글 연결을 마치지 못했어요. 다시 해 주세요.');
-      if (!String(r.scope || SCOPE).includes(SCOPE)) throw new CalendarError('캘린더 권한에 체크하지 않았어요. 다시 연결하고 체크해 주세요.');
-      s = { id: st.id, secret: st.secret, refresh: r.refresh_token };
+      const got = String(r.scope || st.scope);
+      if (!got.includes(SCOPE)) throw new CalendarError('캘린더 권한에 체크하지 않았어요. 다시 연결하고 체크해 주세요.');
+      if (st.scope.includes(DRIVE_SCOPES[0]) && !DRIVE_SCOPES.every((x) => got.includes(x))) throw new CalendarError('드라이브·시트 권한에 체크하지 않았어요. 다시 허용하고 모든 칸에 체크해 주세요.');
+      s = { id: st.id, secret: st.secret, refresh: r.refresh_token, scopes: got };
       save();
     },
     async disconnect() {

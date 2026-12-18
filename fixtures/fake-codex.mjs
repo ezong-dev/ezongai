@@ -21,5 +21,13 @@ const says = path.join(os.homedir(), 'gpt-says');
 const sys = a.find((x) => x.startsWith('model_instructions_file='));
 fs.appendFileSync(path.join(os.homedir(), 'gpt-log'), JSON.stringify({ prompt, system: sys ? fs.readFileSync(JSON.parse(sys.split('=').slice(1).join('=')), 'utf8') : '' }) + '\n');
 const back = /그 답이 왔다/.test(prompt) && !fs.existsSync(path.join(os.homedir(), 'gpt-always'));
-e({ type: 'item.completed', item: { type: 'agent_message', text: back ? '마무리했어요' : fs.existsSync(says) ? fs.readFileSync(says, 'utf8') : '챗GPT의 답' } });
+// 드라이브 결과를 받고 이어서 할 때는 gpt-next에 ===로 나눠 적은 답을 차례로 쓴다.
+const nextFile = path.join(os.homedir(), 'gpt-next');
+let next = null;
+if (!back && /원래 요청을 이어서/.test(prompt) && fs.existsSync(nextFile)) {
+  const list = fs.readFileSync(nextFile, 'utf8').split('\n===\n');
+  next = list.shift();
+  if (list.length) fs.writeFileSync(nextFile, list.join('\n===\n')); else fs.rmSync(nextFile);
+}
+e({ type: 'item.completed', item: { type: 'agent_message', text: back ? '마무리했어요' : next ?? (fs.existsSync(says) ? fs.readFileSync(says, 'utf8') : '챗GPT의 답') } });
 e({ type: 'turn.completed', usage: {} });
