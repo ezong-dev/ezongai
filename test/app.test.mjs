@@ -239,6 +239,13 @@ test('사진: 올린 사진만 부른 AI와 비서에게 전달된다', async ()
   const c2 = await call('POST', '/providers/gemini/check', {});
   assert.equal(c2.body.ok, true);
   assert.equal((await cat()).quota, undefined);
+  // 제미나이도 클로드처럼 모델과 생각 깊이를 고른다
+  const ask = async (text) => { const x = (await call('POST', '/rooms/main/messages', { text })).body; await until(async () => (await msgs()).some((m) => m.id > x.id && m.status === 'done')); return calls().at(-1).model; };
+  assert.equal(await ask('@제미나이 기본은?'), 'gemini-4-neon-medium');
+  assert.equal((await call('PATCH', '/friends/gemini', { model: 'gemini-9' })).code, 400);
+  assert.equal((await call('PATCH', '/friends/gemini', { model: 'gemini-4-hydrogen-low' })).code, 200);
+  assert.equal(await ask('@제미나이 가볍게'), 'gemini-4-hydrogen-low');
+  await call('PATCH', '/friends/gemini', { model: 'gemini-4-neon-medium' });
   // 비서는 자기가 맡은 요청의 사진만 열쇠로 받는다
   const key = (await call('POST', '/providers/muse/box', {})).body.token;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
