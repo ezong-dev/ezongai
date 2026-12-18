@@ -464,7 +464,7 @@ async function choose(room, ask) {
 async function respond(room, ask) {
   const bots = getBots();
   if (/(?:docs|drive|sheets)\.google\.com\//.test(ask.text) && !calendar.status().drive) {
-    addMessage(room.id, 'system', '', calendar.status().connected ? 'AI가 이 구글 링크를 열려면 드라이브 권한이 필요해요.' : 'AI가 구글 링크를 열려면 먼저 캘린더 화면에서 구글을 연결해 주세요.', 'done', { action: 'drive' });
+    addMessage(room.id, 'system', '', calendar.status().connected ? 'AI가 이 구글 링크를 열려면 드라이브 권한이 필요해요.' : 'AI가 구글 링크를 열려면 먼저 왼쪽 아래 구글 화면에서 구글을 연결해 주세요.', 'done', { action: 'drive' });
   }
   const { ids, all, at } = parseMentions(ask.text, bots);
   const inRoom = (id) => room.bots.includes(id);

@@ -118,7 +118,7 @@ const clock = (ts) => {
   return h('time', {}, d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`);
 };
 function render(m) {
-  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text, m.meta.action === 'drive' && !S.calendar.drive ? h('button', { type: 'button', className: 'text', onclick: guard(allowDrive) }, S.calendar.connected ? ' 구글에서 허용' : ' 캘린더 열기') : '');
+  if (m.kind === 'system') return h('li', { className: 'sys' }, m.text, m.meta.action === 'drive' && !S.calendar.drive ? h('button', { type: 'button', className: 'text', onclick: guard(allowDrive) }, S.calendar.connected ? ' 구글에서 허용' : ' 구글 연결 열기') : '');
   if (m.kind === 'user') {
     const body = h('div', { className: 'body', innerHTML: (m.meta.files && m.text === '(사진)') || (m.meta.docs && m.text === '(파일)') ? '' : mentionHtml(m.text) });
     if (m.meta.docs) body.prepend(docsEl(m.meta.docs));
@@ -273,7 +273,7 @@ function paintState() {
     const more = h('button', { type: 'button', className: 'more', ariaLabel: `${r.name} 메뉴`, 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); roomMenu(r, more); } }, dots());
     return h('li', { 'data-id': r.id }, b, more);
   }));
-  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.drive ? '캘린더·드라이브' : S.calendar.connected ? '연결됨' : '꺼짐';
+  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.drive ? '캘린더·드라이브' : S.calendar.connected ? '캘린더만' : '꺼짐';
   $('#calBtn').classList.toggle('bad', !!S.calendar.error);
   if (calDlg.open) paintCal();
   $('#backupBtn small').textContent = backupState();
@@ -718,14 +718,14 @@ function paintCal(force) {
         : h('div', { className: 'acts' }, h('p', { className: 'hint' }, 'AI가 구글 드라이브 파일을 찾아 읽고 시트를 고치게 하려면 한 번 허용해 주세요.'), h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, allowDrive) }, '드라이브 허용')),
       h('p', { className: 'hint' }, 'AI가 일정을 넣거나 고치자고 하면 메시지 아래에 확인 버튼이 생겨요. 내가 확인을 눌러야 캘린더에 들어가요. 삭제는 하지 않아요.'),
       h('div', { className: 'acts' }, calStop
-        ? h('button', { type: 'button', className: 'text danger', onclick: act(async () => { calStop = false; await api('DELETE', '/calendar'); toast('구글 캘린더 연결을 끊었어요.'); }) }, '정말 해제하기')
+        ? h('button', { type: 'button', className: 'text danger', onclick: act(async () => { calStop = false; await api('DELETE', '/calendar'); toast('구글 연결을 끊었어요.'); }) }, '정말 해제하기')
         : h('button', { type: 'button', className: 'text danger', onclick: () => { calStop = true; paintCal(true); } }, '연결 해제')));
   } else {
     const f = (label, props) => h('label', {}, label, h('input', { required: true, autocomplete: 'off', ...props }));
     const id = f('클라이언트 ID', { name: 'id', placeholder: '….apps.googleusercontent.com' });
     const secret = f('클라이언트 보안 비밀번호', { name: 'secret', type: 'password' });
     const back = `${location.origin}/api/calendar/callback`;
-    out.push(h('p', {}, '단톡방 AI들이 내 구글 캘린더를 함께 봐요. 일정 추가·수정은 내가 확인을 눌러야 반영돼요.'),
+    out.push(h('p', {}, '내 구글 계정을 연결하면 단톡방 AI들이 캘린더와 드라이브를 함께 써요. 일정 추가·수정과 시트 수정은 내가 확인을 눌러야 반영돼요.'),
       h('p', { className: 'hint' }, '구글 클라우드에서 ‘웹 애플리케이션’ 클라이언트를 만들고, 승인된 리디렉션 URI에 아래 주소를 넣으세요.'),
       h('div', { className: 'cmd' }, h('code', {}, back), h('button', { type: 'button', className: 'text', onclick: () => copy(back, '주소를 복사했어요.') }, '복사')),
       id, secret,
@@ -737,7 +737,7 @@ function paintCal(force) {
   }
   $('.body', calDlg).replaceChildren(...out);
 }
-// 드라이브 권한 더하기: 구글 승인 화면에 다녀오면 끝난다. 구글이 아직 연결 전이면 캘린더 창을 연다.
+// 드라이브 권한 더하기: 구글 승인 화면에 다녀오면 끝난다. 구글이 아직 연결 전이면 구글 창을 연다.
 async function allowDrive() {
   if (!S.calendar.connected) { $('#calBtn').click(); return; }
   location.href = (await api('POST', '/calendar/connect', { drive: true })).url;
