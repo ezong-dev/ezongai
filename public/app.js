@@ -218,6 +218,7 @@ function put(m) {
   const old = nodes.get(m.id);
   msgs.set(m.id, m);
   const el = render(m);
+  el.dataset.id = m.id;
   nodes.set(m.id, el);
   if (old) old.replaceWith(el); else $('#list').append(el);
   if (stick || (m.kind === 'user' && !old)) toEnd(); else if (!old) $('#jump').hidden = false;
@@ -242,7 +243,7 @@ async function loadRoom() {
   // 붙여 넣던 피클 답은 새로고침 뒤에도 남긴다.
   const drafts = new Map([...nodes].map(([k, n]) => [k, $('textarea', n)?.value]).filter((x) => x[1]));
   msgs = new Map(list.map((m) => [m.id, m]));
-  nodes = new Map(list.map((m) => [m.id, render(m)]));
+  nodes = new Map(list.map((m) => { const n = render(m); n.dataset.id = m.id; return [m.id, n]; }));
   for (const [k, v] of drafts) { const t = nodes.has(k) && $('textarea', nodes.get(k)); if (t) t.value = v; }
   $('#list').replaceChildren(...nodes.values());
   if (!list.length) $('#list').append(h('li', { className: 'sys' }, S.bots.length ? '아래에서 AI를 골라 첫 메시지를 보내 보세요.' : '왼쪽 메뉴의 ‘친구 추가’에서 AI를 먼저 불러 주세요.'));
@@ -253,7 +254,7 @@ $('#older').onclick = guard(async () => {
   const first = Math.min(...msgs.keys());
   const { list, more } = await api('GET', `/rooms/${roomId}/messages?before=${first}`);
   const gap = log.scrollHeight - log.scrollTop;
-  const fresh = list.filter((m) => !msgs.has(m.id)).map((m) => { msgs.set(m.id, m); const n = render(m); nodes.set(m.id, n); return n; });
+  const fresh = list.filter((m) => !msgs.has(m.id)).map((m) => { msgs.set(m.id, m); const n = render(m); n.dataset.id = m.id; nodes.set(m.id, n); return n; });
   $('#list').prepend(...fresh);
   $('#older').hidden = !more;
   log.scrollTop = log.scrollHeight - gap;
@@ -363,6 +364,44 @@ input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); $('#composer').requestSubmit(); }
 });
 let reply = null; // 답장할 메시지
+/* ---------- 밀어서 답장, 왼쪽 끝에서 밀어 메뉴 열기 (손가락으로 쓸 때) ---------- */
+const canReply = (m) => m?.kind === 'bot' && m.text && !['streaming', 'waiting'].includes(m.status);
+const overlayMenu = () => getComputedStyle($('#side')).position === 'fixed'; // 좁은 화면에서만 메뉴가 서랍처럼 열린다
+let swipe = null;
+document.addEventListener('pointerdown', (e) => {
+  const open = $('#side').classList.contains('open');
+  // 메뉴가 열려 있으면 어디서 밀든 닫는다. 그 밖에는 버튼·입력칸 위에서 시작한 건 무시한다.
+  if (e.pointerType === 'mouse' || e.target.closest('dialog') || (!open && e.target.closest('button, a, input, textarea, select, summary'))) { swipe = null; return; }
+  const edge = !open && overlayMenu() && e.clientX < 32;
+  const li = !edge && !open && e.target.closest('#list > li');
+  swipe = { x: e.clientX, y: e.clientY, dx: 0, dir: null, edge, open, li: li && canReply(msgs.get(Number(li.dataset.id))) ? li : null };
+}, { passive: true });
+document.addEventListener('pointermove', (e) => {
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x;
+  const dy = e.clientY - swipe.y;
+  if (!swipe.dir && Math.hypot(dx, dy) > 10) swipe.dir = Math.abs(dx) > Math.abs(dy) * 1.5 ? 'x' : 'y';
+  if (swipe.dir !== 'x') return;
+  swipe.dx = dx;
+  if (swipe.li) {
+    swipe.li.style.transform = `translateX(${Math.max(-72, Math.min(72, dx))}px)`;
+    swipe.li.classList.toggle('swiped', Math.abs(dx) > 56);
+  }
+}, { passive: true });
+const swipeEnd = () => {
+  const s = swipe;
+  swipe = null;
+  if (!s) return;
+  if (s.li) {
+    s.li.style.transform = '';
+    s.li.classList.remove('swiped');
+    if (s.dir === 'x' && Math.abs(s.dx) > 56) { setReply(msgs.get(Number(s.li.dataset.id))); navigator.vibrate?.(10); input.focus(); }
+  } else if (s.dir === 'x' && s.edge && s.dx > 48) drawer(true);
+  else if (s.dir === 'x' && s.open && s.dx < -48) drawer(false);
+};
+document.addEventListener('pointerup', swipeEnd);
+document.addEventListener('pointercancel', swipeEnd);
+
 function setReply(m) {
   reply = m;
   $('#replyBar').hidden = !m;
