@@ -632,7 +632,7 @@ async function handOffText(bot, room, request, how) {
   log('assistant', { who: bot.id, room: room.id, what: how.via || '요청 보냄', detail: `${request.length}자${how.docs ? `, 파일 ${how.docs.length}개` : ''}${how.files ? `, 사진 ${how.files.length}장` : ''}` });
   const extra = await extraFor(bot, room, getMsg(how.chain?.root ?? how.ask), request + '\n' + recentText(room));
   extra.push(REPORT_NOTE);
-  addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: how.ask, ...(how.files && { files: how.files }), ...(how.docs && { docs: how.docs }), ...(how.why && { why: how.why }), ...(how.via && { via: how.via }), ...(how.chain && { chain: how.chain }),
+  addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: how.ask, ...(how.files && { files: how.files }), ...(how.docs && { docs: how.docs }), ...(how.why && { why: how.why }), ...(how.via && { via: how.via }), ...(how.chain && { chain: how.chain }), ...(how.check && { check: how.check }),
     request: request + (extra.length ? `\n\n(단톡방 안내)\n${extra.join('\n')}` : '') });
 }
 
@@ -644,6 +644,33 @@ setInterval(() => backup.tick(), 10 * 60e3).unref();
 const backupTry = async (fn) => { try { return await fn(); } catch (e) { throw e instanceof BackupError ? new Bad(502, e.message) : e; } };
 
 /* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
+// 비서가 "전화해 볼게요"처럼 하겠다고만 답하면, 결과가 올 때까지 20분, 1시간, 3시간 뒤에 결과를 물어본다.
+const ACK = /(?:하겠|할게|할께|볼게|볼께|드릴게|드릴께|드리겠|진행하|걸어 ?볼|시작하|알아볼|알려 ?드릴)/;
+const STILL = /(?:진행\s*중|아직)/;
+const REPORT_WAITS = (process.env.REPORT_WAIT_MS ? process.env.REPORT_WAIT_MS.split(',').map(Number) : [20, 60, 180].map((m) => m * 60e3));
+function watchReport(msg) {
+  if (msg.meta.check) { // 결과 확인에 대한 답
+    const orig = getMsg(msg.meta.check);
+    if (orig?.meta.awaitReport && !STILL.test(msg.text)) { delete orig.meta.awaitReport; saveMessage(orig); }
+    return;
+  }
+  if (msg.text.length < 600 && ACK.test(msg.text) && /(?:전화|통화|연락|예약|문의|확인|알아)/.test(msg.text + msg.meta.request)) msg.meta.awaitReport = { n: 0, next: Date.now() + REPORT_WAITS[0] };
+}
+async function askReports() {
+  for (const m of q("SELECT * FROM messages WHERE kind='bot' AND status='done' AND meta LIKE '%awaitReport%'").all().map(rowMsg)) {
+    const w = m.meta.awaitReport;
+    if (!w || w.next > Date.now()) continue;
+    const room = getRoom(m.room), bot = getBots().find((b) => b.id === m.author);
+    if (!room || !bot || !room.bots.includes(bot.id)) { delete m.meta.awaitReport; saveMessage(m); continue; }
+    if (q("SELECT 1 FROM messages WHERE author=? AND status='waiting' AND meta LIKE ?").get(bot.id, `%"check":${m.id}%`)) continue; // 아직 안 가져간 확인 요청이 있다
+    w.n += 1;
+    if (w.n >= REPORT_WAITS.length) delete m.meta.awaitReport; else w.next = Date.now() + REPORT_WAITS[w.n];
+    saveMessage(m);
+    log('assistant', { who: bot.id, room: room.id, what: '결과 확인 요청', detail: `${w.n}번째` });
+    await handOffText(bot, room, `[결과 확인] 아까 맡은 일의 결과를 알려줘. 끝났으면 결과를 정리해서 답하고, 아직이면 "아직 진행 중"이라고만 답해.\n\n네가 한 답: ${m.text.slice(0, 1000)}\n\n맡은 일:\n${(m.meta.request || '').split('\n\n(단톡방 안내)')[0].slice(0, 3000)}`, { ask: m.meta.ask, via: '결과 확인', check: m.id });
+  }
+}
+setInterval(() => askReports().catch((e) => log('server', { ok: false, what: '결과 확인', detail: e.message })), Number(process.env.REPORT_TICK_MS || 60e3)).unref();
 const REPORT_NOTE = '전화, 예약, 문의처럼 시간이 걸리는 일은 먼저 /api/box/reply로 "하겠다"고 답하고, 일이 끝나면 같은 id로 /api/box/reply에 결과를 한 번 더 보내라. 그러면 단톡방에 결과 보고로 올라가고 주인 폰에 알림이 간다 (3일 안, 한 번).';
 async function mailbox(req, key, send, res) {
   const ip = ipOf(req);
@@ -685,6 +712,7 @@ async function mailbox(req, key, send, res) {
     if (msg.status === 'done' && !msg.meta.report && Date.now() - msg.ts < 3 * 864e5 && getRoom(msg.room)) {
       const r = addMessage(msg.room, 'bot', p.id, hideSecrets(clean(b.text, 20000, '답변')).text, 'done', { ask: msg.meta.ask, report: msg.id, via: '나중에 결과 보고', ...(msg.meta.chain && { chain: msg.meta.chain }) });
       readPlansInto(r); saveMessage(r);
+      if (msg.meta.awaitReport) { delete msg.meta.awaitReport; saveMessage(msg); }
       log('assistant', { who: p.id, room: msg.room, ms: Date.now() - msg.ts, what: '결과 보고', detail: `${r.text.length}자` });
       followUp(r).catch((e) => console.error(e));
       notify(r);
@@ -702,6 +730,7 @@ function postAnswer(msg, text, pasted = false) {
   msg.status = 'done';
   log('assistant', { who: msg.author, room: msg.room, ms: Date.now() - msg.ts, what: pasted ? '답 직접 옮김' : '답 받음', detail: `${msg.text.length}자 답` });
   if (pasted) msg.meta.pasted = true;
+  watchReport(msg);
   saveMessage(msg);
   followUp(msg).catch((e) => console.error(e));
   notify(msg);

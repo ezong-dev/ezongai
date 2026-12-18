@@ -28,7 +28,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 before(async () => {
   google = await fakeGoogle();
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, FAKE_LOG: log, FAKE_MODE: mode } });
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, REPORT_WAIT_MS: '300,300', REPORT_TICK_MS: 100, FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
 after(() => { srv.kill(); google.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -160,6 +160,18 @@ test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다
   const rm = (await msgs()).find((x) => x.id === rep.body.report);
   assert.deepEqual([rm.author, rm.text, rm.meta.via, rm.meta.report], ['muse', '전화해 보니 회의가 11시로 바뀌었대요', '나중에 결과 보고', m.id]);
   assert.equal((await box('POST', '/reply', token, { id: rm.id, text: '또' })).code, 409);
+  // "전화해 볼게요"만 답하고 소식이 없으면 결과를 물어보고, 결과가 오면 그만 묻는다
+  await call('POST', '/rooms/main/messages', { text: '@뮤즈 식당에 전화해서 예약해 줘' });
+  const q1 = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('식당에 전화해서')));
+  await box('POST', '/reply', token, { id: q1.id, text: '네, 전화해 볼게요.' });
+  const c1 = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('[결과 확인]')));
+  assert.match(c1.text, /네가 한 답: 네, 전화해 볼게요\./);
+  await box('POST', '/reply', token, { id: c1.id, text: '아직 진행 중' });
+  const c2 = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('[결과 확인]') && x.id !== c1.id));
+  await box('POST', '/reply', token, { id: c2.id, text: '7시로 예약했어요' });
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal((await box('GET', '', token)).body.messages.length, 0);
+  assert.ok(!(await msgs()).find((x) => x.id === q1.id).meta.awaitReport);
   assert.equal((await fetch(U + '/api/state', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
   await call('DELETE', '/providers/muse/box');
   assert.equal((await box('GET', '', token)).code, 401);
