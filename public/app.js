@@ -244,7 +244,7 @@ $('#older').onclick = guard(async () => {
 /* ---------- 방 ---------- */
 // 뮤즈와 피클은 마지막으로 확인하러 온 때를 보고 정한다.
 function linkState(c) {
-  if (!c?.manual) return c?.ready ? '연결됨' : '연결 필요';
+  if (!c?.manual) return c?.ready ? (c.quota ? '한도 초과' : '연결됨') : '연결 필요';
   if (!c.box) return '연결 필요';
   if (!c.boxSeen) return '첫 확인 대기';
   return Date.now() - c.boxSeen < 30 * 60e3 ? '연결됨' : '30분 넘게 확인 없음';
@@ -614,6 +614,7 @@ function paintFriends() {
       else row.append(button('연결 해제', () => { unlink = c.id; }, 'text danger'));
       more.push(row);
     }
+    if (c.ready && c.quota) more.push(h('p', { className: 'bad' }, c.quota));
     if (c.manual) {
       if (c.box && c.boxSeen) main.append(h('button', { type: 'button', className: 'primary', disabled: true }, '연결됨'));
       else main.append(button(c.box ? '다시 연결' : '연결', () => makeBox(c), 'primary'));

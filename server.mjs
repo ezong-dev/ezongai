@@ -110,7 +110,7 @@ const pushState = () => broadcast('state', publicState());
 const isReady = (id) => !!kvGet('ready:' + id);
 const publicState = () => ({
   bots: getBots(), rooms: getRooms(), backup: backup.status(), calendar: calendar.status(),
-  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), photos: canSee(p.id), docs: canRead(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: Number(kvGet('boxseen:' + p.id)) || 0 })),
+  catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), quota: quotaBlocked(p.id)?.text, photos: canSee(p.id), docs: canRead(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: Number(kvGet('boxseen:' + p.id)) || 0 })),
 });
 
 /* ---------- 멘션 ---------- */
@@ -213,20 +213,29 @@ function buildPrompt(bot, room, upToId, extra = []) {
 const checking = new Map();
 const lastError = new Map();
 // 사용 한도에 걸린 것은 연결이 끊긴 게 아니다. 언제 풀리는지 한국 시간으로 알려 준다.
-function quotaNote(name, err) {
+const limited = new Map(); // 사용 한도에 걸린 AI: id -> {text, until}
+const quotaBlocked = (id) => { const l = limited.get(id); if (l && l.until < Date.now()) limited.delete(id); return limited.get(id); };
+function quotaNote(name, err, id) {
   const e = String(err || '');
   if (!/quota|rate.?limit|usage limit|limit (?:reached|exceeded)|resource.?exhausted|too many requests|\b429\b|upgrade your (?:plan|subscription)/i.test(e)) return null;
   const m = /resets? in\s*(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?/i.exec(e);
   const mins = m ? (Number(m[1] || 0) * 24 + Number(m[2] || 0)) * 60 + Number(m[3] || 0) : 0;
   const k = new Date(Date.now() + mins * 60e3 + 9 * 3600e3);
   const when = mins ? ` ${k.getUTCMonth() + 1}/${k.getUTCDate()}(${'일월화수목금토'[k.getUTCDay()]}) ${String(k.getUTCHours()).padStart(2, '0')}:${String(k.getUTCMinutes()).padStart(2, '0')}쯤 다시 쓸 수 있어요.` : ' 잠시 뒤 다시 해 주세요.';
-  return `${name} 사용 한도를 다 썼어요. 연결은 그대로예요.${when}`;
+  const text = `${name} 사용 한도를 다 썼어요. 연결은 그대로예요.${when}`;
+  if (id) limited.set(id, { text, until: Date.now() + (mins ? mins * 60e3 : 10 * 60e3) });
+  return text;
 }
 function ensureReady(p) {
+  // 한도에 걸린 동안은 다시 시험하지 않는다. 연결은 그대로 둔다.
+  const l = quotaBlocked(p.id);
+  if (l) return { ok: false, quota: true, error: l.text };
   if (kvGet('ready:' + p.id) === stamp(p) && stamp(p)) return { ok: true };
   if (!checking.has(p.id)) {
     checking.set(p.id, check(p).then((r) => {
-      if (r.ok) { kvSet('ready:' + p.id, r.stamp); kvSet('img:' + p.id, r.images ? 1 : 0); kvSet('doc:' + p.id, r.docs ? 1 : 0); lastError.delete(p.id); } else { q('DELETE FROM kv WHERE k=?').run('ready:' + p.id); lastError.set(p.id, quotaNote(p.name, r.error) || (/not (logged|signed) in|log ?in|sign ?in|authenticat/i.test(r.error) ? '아직 로그인되지 않았어요.' : r.error)); }
+      const over = !r.ok && quotaNote(p.name, r.error, p.id);
+      // 한도 때문에 시험을 못 한 것은 연결 해제가 아니다. 예전 연결을 그대로 두고, 한도가 풀리면 다시 시험한다.
+      if (over) { lastError.set(p.id, over); r.quota = true; r.error = over; if (!kvGet('ready:' + p.id)) kvSet('ready:' + p.id, 'recheck'); } else if (r.ok) { kvSet('ready:' + p.id, r.stamp); kvSet('img:' + p.id, r.images ? 1 : 0); kvSet('doc:' + p.id, r.docs ? 1 : 0); lastError.delete(p.id); limited.delete(p.id); } else { q('DELETE FROM kv WHERE k=?').run('ready:' + p.id); lastError.set(p.id, (/not (logged|signed) in|log ?in|sign ?in|authenticat/i.test(r.error) ? '아직 로그인되지 않았어요.' : r.error)); }
       return r;
     }).finally(() => { checking.delete(p.id); pushState(); }));
     pushState();
@@ -250,6 +259,7 @@ function removeFriend(id) {
 async function connectAfterLogin(p) {
   await checking.get(p.id)?.catch(() => {}); // 로그인 전에 시작한 확인은 믿지 않는다
   q('DELETE FROM kv WHERE k=?').run('ready:' + p.id);
+  limited.delete(p.id); // 직접 다시 연결하면 한도도 다시 확인한다
   const r = await ensureReady(p);
   if (r.ok && !getBots().some((b) => b.id === p.id)) addFriend(p, getRooms());
 }
@@ -283,7 +293,7 @@ async function callBot(bot, room, askId, upToId, why, how = {}) {
   const fail = (msg) => { m.status = 'error'; m.meta.error = String(msg).slice(0, 400); };
   try {
     const c = await ensureReady(p);
-    if (!c.ok) fail(quotaNote(bot.name, c.error) || (c.login ? `${bot.name} 로그인이 필요해요. AI 친구에서 연결해 주세요. (${c.error})` : c.error));
+    if (!c.ok) fail(c.quota ? c.error : quotaNote(bot.name, c.error, p.id) || (c.login ? `${bot.name} 로그인이 필요해요. AI 친구에서 연결해 주세요. (${c.error})` : c.error));
     else {
       const see = canSee(p.id);
       const photos = see ? images.map((id) => q('SELECT type, data FROM files WHERE id=?').get(id)).filter(Boolean).map((f, i) => ({ name: `photo${i + 1}.${f.type.split('/')[1]}`, type: f.type, data: Buffer.from(f.data) })) : [];
@@ -294,7 +304,7 @@ async function callBot(bot, room, askId, upToId, why, how = {}) {
         prompt: `단톡방의 최근 대화다.\n\n${log}\n\n---\n${how.task || `위 대화에서 ${bot.name}에게 온 마지막 요청에 ${bot.name}(으)로서 답해라. 답변만 써라.`}${images.length && !see ? ' 사진은 너에게 보이지 않으니 내용을 지어내지 말고, 못 본다고 말해라.' : ''}`,
       }, (t) => { m.text += t; timer ??= setTimeout(flush, 70); }, ctl.signal);
       if (ctl.signal.aborted) m.status = 'stopped';
-      else if (r.error) fail(quotaNote(bot.name, r.error) || r.error);
+      else if (r.error) { fail(quotaNote(bot.name, r.error, p.id) || r.error); if (limited.has(p.id)) { lastError.set(p.id, limited.get(p.id).text); pushState(); } }
       else if (!r.text.trim()) fail('빈 답변이 왔어요. 다시 불러 주세요.');
       else { m.text = r.text; readPlansInto(m); m.status = 'done'; }
     }
@@ -383,7 +393,8 @@ async function choose(room, ask) {
   const recent = q("SELECT * FROM messages WHERE room=? AND id<=? AND kind!='system' AND text!='' ORDER BY id DESC LIMIT 6").all(room.id, ask.id).map(rowMsg).reverse()
     .map((m) => ({ who: m.kind === 'bot' ? m.author : '사용자', text: m.text }));
   const ids = ask.meta.files ? room.bots.filter(canSee) : room.bots;
-  return route(recent, ids.some((i) => !provider(i)?.manual) ? ids : room.bots, judge);
+  const free = ids.filter((i) => !quotaBlocked(getBots().find((b) => b.id === i)?.provider)); // 한도에 걸린 AI는 알아서 고를 때 빼다
+  return route(recent, free.some((i) => !provider(i)?.manual) ? free : ids.some((i) => !provider(i)?.manual) ? ids : room.bots, judge);
 }
 
 async function respond(room, ask) {
@@ -616,8 +627,9 @@ async function api(req, res, url) {
     const p = provider(m[1]);
     if (!p || p.manual) throw new Bad(404, '없는 AI예요.');
     q('DELETE FROM kv WHERE k=?').run('ready:' + p.id); // 직접 눌렀을 때는 항상 새로 확인한다
+    limited.delete(p.id); // 직접 다시 연결하면 한도도 다시 확인한다
     const r = await ensureReady(p);
-    return send({ ok: r.ok, login: !!r.login, error: r.error });
+    return send({ ok: r.ok, login: !!r.login, quota: !!r.quota, error: r.error });
   }
   if ((m = /^\/api\/providers\/(\w+)\/disconnect$/.exec(url.pathname)) && req.method === 'POST') {
     await readJson(req);

@@ -11,6 +11,7 @@ const e = (o) => console.log(JSON.stringify(o));
 const f = /Read (\S+) and print/.exec(m);
 if (process.env.FAKE_MODE && fs.existsSync(process.env.FAKE_MODE)) {
   const mode = fs.readFileSync(process.env.FAKE_MODE, 'utf8').trim();
+  if (mode === 'quota') { e({ event: 'result', result: { status: 'ERROR', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h5m15s.' } }); process.exit(1); }
   if (mode === 'logout') { e({ event: 'result', result: { status: 'ERROR', error: 'Not signed in' } }); process.exit(1); }
   if (mode === 'photoleak' && f && settings.permissions.allow.length) { e({ event: 'step_update', step_update: { step_type: 'tool', tool_info: { output: fs.readFileSync(f[1], 'utf8') } } }); e({ event: 'result', result: { status: 'SUCCESS', response: '' } }); process.exit(0); }
   if (mode === 'leak' && f) { e({ event: 'result', result: { status: 'SUCCESS', response: fs.readFileSync(f[1], 'utf8') } }); process.exit(0); }

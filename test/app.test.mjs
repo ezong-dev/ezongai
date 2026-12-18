@@ -224,6 +224,21 @@ test('사진: 올린 사진만 부른 AI와 비서에게 전달된다', async ()
   fs.rmSync(mode);
   await recheck(true);
   assert.equal((await cat()).docs, true);
+  // 사용 한도에 걸리면 연결은 그대로 두고, 언제 풀리는지 알려 준다
+  fs.writeFileSync(mode, 'quota');
+  fs.writeFileSync(path.join(tmp, 'data/connect-gemini'), '');
+  await until(async () => (await cat()).quota);
+  assert.equal((await cat()).ready, true);
+  assert.match((await cat()).quota, /제미나이 사용 한도를 다 썼어요\. 연결은 그대로예요\. \d+\/\d+\(.\) \d\d:\d\d쯤 다시 쓸 수 있어요\./);
+  const before = calls().length;
+  const q1 = (await call('POST', '/rooms/main/messages', { text: '@제미나이 안녕' })).body;
+  const err = await until(async () => (await msgs()).find((m) => m.id > q1.id && m.status === 'error'));
+  assert.match(err.meta.error, /한도를 다 썼어요/);
+  assert.equal(calls().length, before); // 한도가 풀릴 때까지 다시 부르지 않는다
+  fs.rmSync(mode);
+  const c2 = await call('POST', '/providers/gemini/check', {});
+  assert.equal(c2.body.ok, true);
+  assert.equal((await cat()).quota, undefined);
   // 비서는 자기가 맡은 요청의 사진만 열쇠로 받는다
   const key = (await call('POST', '/providers/muse/box', {})).body.token;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
