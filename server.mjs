@@ -631,6 +631,7 @@ function handOff(bot, room, ask, why) {
 async function handOffText(bot, room, request, how) {
   log('assistant', { who: bot.id, room: room.id, what: how.via || '요청 보냄', detail: `${request.length}자${how.docs ? `, 파일 ${how.docs.length}개` : ''}${how.files ? `, 사진 ${how.files.length}장` : ''}` });
   const extra = await extraFor(bot, room, getMsg(how.chain?.root ?? how.ask), request + '\n' + recentText(room));
+  extra.push(REPORT_NOTE);
   addMessage(room.id, 'bot', bot.id, '', 'waiting', { ask: how.ask, ...(how.files && { files: how.files }), ...(how.docs && { docs: how.docs }), ...(how.why && { why: how.why }), ...(how.via && { via: how.via }), ...(how.chain && { chain: how.chain }),
     request: request + (extra.length ? `\n\n(단톡방 안내)\n${extra.join('\n')}` : '') });
 }
@@ -643,6 +644,7 @@ setInterval(() => backup.tick(), 10 * 60e3).unref();
 const backupTry = async (fn) => { try { return await fn(); } catch (e) { throw e instanceof BackupError ? new Bad(502, e.message) : e; } };
 
 /* ---------- 우편함: 뮤즈, 피클처럼 앱이 직접 요청을 가져가고 답을 올리는 길 ---------- */
+const REPORT_NOTE = '전화, 예약, 문의처럼 시간이 걸리는 일은 먼저 /api/box/reply로 "하겠다"고 답하고, 일이 끝나면 같은 id로 /api/box/reply에 결과를 한 번 더 보내라. 그러면 단톡방에 결과 보고로 올라가고 주인 폰에 알림이 간다 (3일 안, 한 번).';
 async function mailbox(req, key, send, res) {
   const ip = ipOf(req);
   if ((fails.get(ip) || 0) >= 10 || (fails.get('*') || 0) >= 200) throw new Bad(429, '잠시 뒤 다시 해 주세요.');
@@ -658,7 +660,7 @@ async function mailbox(req, key, send, res) {
   if (key === 'GET /api/box') {
     const list = q("SELECT * FROM messages WHERE author=? AND status='waiting' ORDER BY id LIMIT 20").all(p.id).map(rowMsg);
     for (const m of list) if (!m.meta.taken) { m.meta.taken = Date.now(); saveMessage(m); log('assistant', { who: p.id, room: m.room, ms: m.meta.taken - m.ts, what: '요청 가져감' }); } // 화면에 '가져갔어요'로 보인다
-    return send({ messages: list.map((m) => ({ id: m.id, text: hideForAI(m.meta.request).text, at: new Date(m.ts).toISOString(),
+    return send({ howToReport: REPORT_NOTE, messages: list.map((m) => ({ id: m.id, text: hideForAI(m.meta.request).text, at: new Date(m.ts).toISOString(), reportNote: REPORT_NOTE,
       ...(m.meta.files && { images: m.meta.files.map((f) => `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}/api/box/files/${f}`), note: 'images는 첨부 사진이다. 같은 Authorization 헤더로 GET 하면 받을 수 있다.' }),
       ...(m.meta.docs && { docs: m.meta.docs.map((d) => ({ name: d.name, chars: d.chars, url: `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}/api/box/docs/${d.id}` })), docsNote: 'docs는 첨부 파일 전체 글자다. text에는 앞부분만 있으니, 같은 Authorization 헤더로 url을 GET 해서 전체를 읽어라.' }) })) });
   }
@@ -679,6 +681,15 @@ async function mailbox(req, key, send, res) {
     const b = await readJson(req);
     const msg = getMsg(Number(b.id));
     if (!msg || msg.author !== p.id) throw new Bad(404, '없는 요청이에요.');
+    // 이미 답한 요청에 다시 보내면 "나중 결과 보고"로 새 말풍선이 올라간다 (전화·예약처럼 시간이 걸리는 일).
+    if (msg.status === 'done' && !msg.meta.report && Date.now() - msg.ts < 3 * 864e5 && getRoom(msg.room)) {
+      const r = addMessage(msg.room, 'bot', p.id, hideSecrets(clean(b.text, 20000, '답변')).text, 'done', { ask: msg.meta.ask, report: msg.id, via: '나중에 결과 보고', ...(msg.meta.chain && { chain: msg.meta.chain }) });
+      readPlansInto(r); saveMessage(r);
+      log('assistant', { who: p.id, room: msg.room, ms: Date.now() - msg.ts, what: '결과 보고', detail: `${r.text.length}자` });
+      followUp(r).catch((e) => console.error(e));
+      notify(r);
+      return send({ ok: true, report: r.id });
+    }
     postAnswer(msg, b.text);
     return send({ ok: true });
   }

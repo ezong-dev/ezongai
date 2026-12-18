@@ -146,15 +146,20 @@ test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다
   const { token } = (await call('POST', '/providers/muse/box', {})).body;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
   await call('POST', '/rooms/main/messages', { text: '@뮤즈 내일 일정 알려줘' });
-  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('내일 일정 알려줘\n\n최근 대화 (참고):\n')));
+  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('내일 일정 알려줘\n\n최근 대화 (참고):\n') && x.reportNote && x.text.includes('같은 id로 /api/box/reply에 결과를')));
   assert.ok((await msgs()).find((x) => x.id === m.id).meta.taken);
   assert.equal((await box('GET', '', 'wrong')).code, 401);
   assert.equal((await box('GET', '', '')).code, 401);
   assert.ok(!(await box('GET', '', other)).body.messages.some((x) => x.id === m.id));
   assert.equal((await box('POST', '/reply', other, { id: m.id, text: 'x' })).code, 404);
   assert.equal((await box('POST', '/reply', token, { id: m.id, text: '내일은 10시 회의가 있어요' })).code, 200);
-  assert.equal((await box('POST', '/reply', token, { id: m.id, text: '또' })).code, 409);
   assert.equal((await msgs()).find((x) => x.id === m.id).text, '내일은 10시 회의가 있어요');
+  // 나중에 같은 id로 다시 보내면 결과 보고로 새로 올라간다. 한 번만.
+  const rep = await box('POST', '/reply', token, { id: m.id, text: '전화해 보니 회의가 11시로 바뀌었대요' });
+  assert.equal(rep.code, 200);
+  const rm = (await msgs()).find((x) => x.id === rep.body.report);
+  assert.deepEqual([rm.author, rm.text, rm.meta.via, rm.meta.report], ['muse', '전화해 보니 회의가 11시로 바뀌었대요', '나중에 결과 보고', m.id]);
+  assert.equal((await box('POST', '/reply', token, { id: rm.id, text: '또' })).code, 409);
   assert.equal((await fetch(U + '/api/state', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
   await call('DELETE', '/providers/muse/box');
   assert.equal((await box('GET', '', token)).code, 401);
