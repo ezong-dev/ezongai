@@ -254,7 +254,7 @@ function paintState() {
   if (!renaming || !S.rooms.some((r) => r.id === renaming)) $('#rooms').replaceChildren(...S.rooms.map((r) => {
     const b = h('button', { className: 'go', onclick: () => { openRoom(r.id); drawer(false); } }, h('span', {}, r.name), unread[r.id] ? h('b', { ariaLabel: `새 메시지 ${unread[r.id]}개` }, String(unread[r.id])) : null);
     if (r.id === roomId) b.setAttribute('aria-current', 'true');
-    const more = h('button', { type: 'button', className: 'more', ariaLabel: `${r.name} 메뉴`, 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); roomMenu(r, more); } }, '⋮');
+    const more = h('button', { type: 'button', className: 'more', ariaLabel: `${r.name} 메뉴`, 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); roomMenu(r, more); } }, dots());
     return h('li', { 'data-id': r.id }, b, more);
   }));
   $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.connected ? '연결됨' : '꺼짐';
@@ -481,6 +481,7 @@ $('.del', roomDlg).onclick = dlgGuard(roomDlg, async (e) => {
   b.textContent = '대화 삭제';
   roomDlg.close();
 });
+const dots = () => { const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.innerHTML = '<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>'; return svg; };
 // 대화 목록의 ⋮ 메뉴: 이름 바꾸기, 초대·관리, 삭제
 let renaming = null;
 const menu = $('#roomMenu');
@@ -499,6 +500,8 @@ function roomMenu(r, btn) {
   const box = btn.getBoundingClientRect();
   menu.style.top = `${Math.min(box.bottom + 4, innerHeight - 160)}px`;
   menu.style.left = `${Math.max(8, Math.min(box.right - 180, innerWidth - 188))}px`;
+  btn.setAttribute('aria-expanded', 'true');
+  menu.onToggle ??= menu.addEventListener('toggle', (e) => { if (e.newState === 'closed') document.querySelectorAll('#rooms .more[aria-expanded]').forEach((b) => b.removeAttribute('aria-expanded')); });
   menu.showPopover();
   menu.querySelector('button').focus();
 }
