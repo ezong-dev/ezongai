@@ -269,6 +269,7 @@ function linkState(c) {
   return Date.now() - c.boxSeen < 30 * 60e3 ? '연결됨' : '30분 넘게 확인 없음';
 }
 function paintState() {
+  checkVersion();
   if (!room()) roomId = S.rooms[0].id;
   if (!renaming || !S.rooms.some((r) => r.id === renaming)) $('#rooms').replaceChildren(...S.rooms.map((r) => {
     const b = h('button', { className: 'go', onclick: () => { openRoom(r.id); drawer(false); } }, h('span', {}, r.name), unread[r.id] ? h('b', { ariaLabel: `새 메시지 ${unread[r.id]}개` }, String(unread[r.id])) : null);
@@ -788,6 +789,24 @@ $('#calBtn').onclick = () => { calStop = false; $('.err', calDlg).hidden = true;
 const calBack = new URLSearchParams(location.search).get('calendar');
 if (calBack !== null) history.replaceState(null, '', location.pathname);
 
+// 서버가 새로 배포되면 화면 버전이 바뀐다. 쓰던 글은 저장해 두고 새 화면으로 바로 바꾼다.
+let myVersion = null;
+let reloading = false;
+function reloadNow() {
+  if (reloading) return;
+  reloading = true;
+  if (roomId) store.set('draft:' + roomId, input.value);
+  location.reload();
+}
+function checkVersion() {
+  if (!S?.version) return;
+  if (!myVersion) { myVersion = S.version; return; }
+  if (S.version === myVersion || reloading) return;
+  toast('새 버전으로 바꾸고 있어요…');
+  // 새 화면 파일을 받아 둔 뒤 새로고침한다. 오래 걸리면 그냥 새로고침한다.
+  navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});
+  setTimeout(reloadNow, 6000);
+}
 async function refresh() { S = await api('GET', '/state'); paintState(); }
 let connected = false;
 function connect() {
@@ -862,7 +881,7 @@ $('#install').onclick = async () => {
 if ('serviceWorker' in navigator) {
   // 새 버전이 깔리면, 쓰던 글이나 열린 창이 없을 때 한 번 새로고침해서 바로 보여 준다.
   const had = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !input.value.trim() && !document.querySelector('dialog[open]')) location.reload(); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) reloadNow(); });
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 

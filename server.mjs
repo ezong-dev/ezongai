@@ -126,7 +126,10 @@ function broadcast(event, data) {
 setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 25000).unref();
 const pushState = () => broadcast('state', publicState());
 const isReady = (id) => !!kvGet('ready:' + id);
+// 화면 버전. 바뀌면 열려 있는 앱이 알아서 새로고침한다.
+const VERSION = /ezongai-v\d+/.exec(fs.readFileSync(new URL('./public/sw.js', import.meta.url), 'utf8'))?.[0] || '';
 const publicState = () => ({
+  version: VERSION,
   bots: getBots(), rooms: getRooms(), backup: backup.status(), calendar: calendar.status(),
   catalog: PROVIDERS.map((p) => ({ id: p.id, name: p.name, company: p.company, color: p.color, manual: !!p.manual, models: p.models || [], loginCommand: p.loginCommand, installed: p.manual || !!findBin(p), ready: p.manual || isReady(p.id), connecting: checking.has(p.id), error: lastError.get(p.id), quota: quotaBlocked(p.id)?.text, photos: canSee(p.id), docs: canRead(p.id), webLogin: !!p.deviceLogin, secretPrompt: !!p.secretPrompt, box: !!kvGet('box:' + p.id), boxSeen: Number(kvGet('boxseen:' + p.id)) || 0 })),
 });

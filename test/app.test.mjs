@@ -515,6 +515,10 @@ test('문서: 글자를 뽑아 AI에게 건네고, 원본은 내려받기만 된
   assert.match(r.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''%EB%B3%B4/);
   assert.ok(Buffer.from(await r.arrayBuffer()).equals(fx('sample.docx')));
 });
+test('화면 버전을 알려 줘서, 새로 배포되면 열린 앱이 새로고침한다', async () => {
+  const v = (await call('GET', '/state')).body.version;
+  assert.equal(v, /ezongai-v\d+/.exec(fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'))[0]);
+});
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
 });
