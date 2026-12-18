@@ -399,6 +399,35 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   assert.equal((await st()).connected, false);
   assert.ok(!fs.existsSync(path.join(tmp, 'data/calendar.json')));
 });
+test('문서: 글자를 뽑아 AI에게 건네고, 원본은 내려받기만 된다', async () => {
+  const up = async (name, body) => { const r = await fetch(U + '/api/docs', { method: 'POST', headers: { cookie, 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) }, body }); return { code: r.status, body: await r.json() }; };
+  const fx = (f) => fs.readFileSync(new URL('../fixtures/' + f, import.meta.url));
+  assert.equal((await fetch(U + '/api/docs', { method: 'POST', headers: { 'X-File-Name': 'a.txt' }, body: 'x' })).status, 401);
+  const word = await up('보고서.docx', fx('sample.docx'));
+  assert.equal(word.code, 200);
+  const sheet = (await up('매출.xlsx', fx('sample.xlsx'))).body;
+  const pdf = (await up('안내.pdf', fx('sample.pdf'))).body;
+  const csv = (await up('명단.csv', Buffer.from([0xc0, 0xcc, 0xb8, 0xa7, 0x2c, 0xb3, 0xaa, 0xc0, 0xcc, 0x0a]))).body; // 윈도우 한글(CP949) "이름,나이"
+  assert.match((await up('옛날.hwp', Buffer.from('abc'))).body.error, /hwpx 형식으로 다시 저장/);
+  assert.equal((await up('그림.bin', Buffer.from([0, 1, 2, 3]))).code, 415);
+  assert.equal((await up('a.html', Buffer.from('<script>alert(1)</script>'))).code, 200);
+  assert.equal((await call('POST', '/rooms/main/messages', { text: '봐 줘', docs: [word.body.id, sheet.id, pdf.id, csv.id] })).code, 400);
+  const a = (await call('POST', '/rooms/main/messages', { text: '@제미나이 요약해 줘', docs: [word.body.id, sheet.id] })).body;
+  assert.deepEqual(a.meta.docs.map((d) => d.name), ['보고서.docx', '매출.xlsx']);
+  await until(async () => (await msgs()).some((m) => m.id > a.id && m.status === 'done'));
+  const p = calls().at(-1).m;
+  assert.match(p, /\[나, 파일 첨부\] @제미나이 요약해 줘\n\n\[첨부 파일 1: 보고서\.docx\]\n<<<\n안녕하세요 워드 문서\n가 \| 나\n>>>/);
+  assert.match(p, /\[첨부 파일 2: 매출\.xlsx\]\n<<<\n\[시트: 매출\]\n월,금액\n1월,1200\n2월,"쉼표, 있음"\n>>>/);
+  const b = (await call('POST', '/rooms/main/messages', { text: '', docs: [pdf.id, csv.id] })).body;
+  assert.equal(b.text, '(파일)');
+  await until(async () => (await msgs()).some((m) => m.id > b.id && m.kind === 'bot' && m.status === 'done'));
+  assert.match(calls().at(-1).m, /Hello PDF 123[\s\S]*이름,나이/);
+  assert.equal((await call('POST', '/rooms/main/messages', { text: '또', docs: [pdf.id] })).code, 400); // 이미 보낸 파일
+  const r = await fetch(`${U}/api/files/${word.body.id}`, { headers: { cookie } });
+  assert.equal(r.headers.get('content-type'), 'application/octet-stream');
+  assert.match(r.headers.get('content-disposition'), /^attachment; filename\*=UTF-8''%EB%B3%B4/);
+  assert.ok(Buffer.from(await r.arrayBuffer()).equals(fx('sample.docx')));
+});
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
 });

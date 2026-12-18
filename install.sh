@@ -46,7 +46,7 @@ fi
 
 say "필요한 프로그램 설치"
 apt-get update -qq
-apt-get install -y -qq curl ca-certificates git caddy >/dev/null
+apt-get install -y -qq curl ca-certificates git caddy poppler-utils >/dev/null
 if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)' 2>/dev/null; then
   curl -fsSL https://deb.nodesource.com/setup_24.x | bash - >/dev/null
   apt-get install -y -qq nodejs >/dev/null

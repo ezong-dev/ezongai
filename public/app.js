@@ -120,7 +120,8 @@ const clock = (ts) => {
 function render(m) {
   if (m.kind === 'system') return h('li', { className: 'sys' }, m.text);
   if (m.kind === 'user') {
-    const body = h('div', { className: 'body', innerHTML: m.meta.files && m.text === '(사진)' ? '' : mentionHtml(m.text) });
+    const body = h('div', { className: 'body', innerHTML: (m.meta.files && m.text === '(사진)') || (m.meta.docs && m.text === '(파일)') ? '' : mentionHtml(m.text) });
+    if (m.meta.docs) body.prepend(h('div', { className: 'docs' }, ...m.meta.docs.map((d) => h('a', { href: `/api/files/${d.id}`, download: d.name }, h('span', {}, d.name), h('small', {}, kb(d.size))))));
     if (m.meta.files) body.prepend(photos(m.meta.files));
     if (m.meta.reply) body.prepend(h('button', { type: 'button', className: 'quote', onclick: () => jumpTo(m.meta.reply.id) }, h('b', {}, `${bot(m.meta.reply.author).name}에게 답장`), h('span', {}, plain(m.meta.reply.text))));
     const notes = [];
@@ -354,11 +355,15 @@ $('#replyOff').onclick = () => { setReply(null); input.focus(); };
 /* ---------- 사진 ---------- */
 const MAX_SHOTS = 4;
 let shots = []; // {id, url}
+let docs = []; // {id, name, size, cut}
 let loading = 0;
+const MAX_DOCS = 3;
+const kb = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1e3))}KB`);
 function paintShots() {
-  $('#shots').hidden = !shots.length && !loading;
+  $('#shots').hidden = !shots.length && !docs.length && !loading;
   $('#shots').replaceChildren(...shots.map((s, i) => h('div', {}, h('img', { src: s.url, alt: `보낼 사진 ${i + 1}` }), h('button', { type: 'button', ariaLabel: `사진 ${i + 1} 빼기`, onclick: () => { shots.splice(i, 1); paintShots(); } }, '×'))),
-    h('p', {}, loading ? '사진을 올리고 있어요…' : '사진 속 개인정보는 자동으로 가려지지 않아요.'));
+    ...docs.map((d, i) => h('div', { className: 'doc' }, h('span', {}, d.name), h('small', {}, kb(d.size)), h('button', { type: 'button', ariaLabel: `${d.name} 빼기`, onclick: () => { docs.splice(i, 1); paintShots(); } }, '×'))),
+    h('p', {}, loading ? '올리고 있어요…' : docs.some((d) => d.cut) ? '파일이 길어서 AI에게는 앞부분만 전해져요.' : shots.length ? '사진 속 개인정보는 자동으로 가려지지 않아요.' : '파일 속 글자를 AI들이 읽고 답해요.'));
 }
 // 크기를 줄이고 다시 저장한다. 그러면 사진에 숨은 위치 정보도 지워진다.
 async function shrink(file) {
@@ -376,8 +381,30 @@ async function shrink(file) {
     return { blob: await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.88)), url: c.toDataURL('image/jpeg', 0.6) };
   } finally { URL.revokeObjectURL(src); }
 }
+const isPhoto = (f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name);
+function addFiles(files) {
+  addPhotos([...files].filter(isPhoto));
+  addDocs([...files].filter((f) => !isPhoto(f)));
+}
+async function addDocs(list) {
+  if (!list.length) return;
+  const room0 = roomId;
+  if (docs.length + list.length > MAX_DOCS) toast(`파일은 한 번에 ${MAX_DOCS}개까지 보낼 수 있어요.`);
+  for (const f of list.slice(0, Math.max(0, MAX_DOCS - docs.length))) {
+    if (f.size > 20e6) { toast(`${f.name}: 20MB까지 올릴 수 있어요.`); continue; }
+    loading++;
+    paintShots();
+    try {
+      const r = await fetch('/api/docs', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(f.name) }, body: f });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`${f.name}: ${j.error || '파일을 올리지 못했어요.'}`);
+      if (room0 === roomId) docs.push(j);
+    } catch (e) { toast(e.message); } finally { loading--; paintShots(); }
+  }
+  input.focus();
+}
 async function addPhotos(files) {
-  const list = [...files].filter((f) => f.type.startsWith('image/') || /\.(heic|heif)$/i.test(f.name));
+  const list = [...files];
   if (!list.length) return;
   const room0 = roomId;
   if (shots.length + loading + list.length > MAX_SHOTS) toast(`사진은 한 번에 ${MAX_SHOTS}장까지 보낼 수 있어요.`);
@@ -395,25 +422,25 @@ async function addPhotos(files) {
   input.focus();
 }
 $('#attach').onclick = () => $('#file').click();
-$('#file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; addPhotos(f); };
-input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addPhotos(e.clipboardData.files); } });
+$('#file').onchange = (e) => { const f = [...e.target.files]; e.target.value = ''; addFiles(f); };
+input.addEventListener('paste', (e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } });
 $('#chat').addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); $('#chat').classList.add('drop'); } });
 $('#chat').addEventListener('dragleave', (e) => { if (!$('#chat').contains(e.relatedTarget)) $('#chat').classList.remove('drop'); });
-$('#chat').addEventListener('drop', (e) => { e.preventDefault(); $('#chat').classList.remove('drop'); addPhotos(e.dataTransfer.files); });
+$('#chat').addEventListener('drop', (e) => { e.preventDefault(); $('#chat').classList.remove('drop'); addFiles(e.dataTransfer.files); });
 
 let sending = false;
 $('#composer').onsubmit = guard(async (e) => {
   e.preventDefault();
   const text = input.value.trim();
-  if (loading) return toast('사진을 올리고 있어요. 잠시만요.');
-  if ((!text && !shots.length) || sending) return;
+  if (loading) return toast('파일을 올리고 있어요. 잠시만요.');
+  if ((!text && !shots.length && !docs.length) || sending) return;
   sending = true;
   $('#send').disabled = true;
   const target = roomId;
   try {
-    await api('POST', `/rooms/${target}/messages`, { text, reply: reply?.id, files: shots.map((x) => x.id) });
+    await api('POST', `/rooms/${target}/messages`, { text, reply: reply?.id, files: shots.map((x) => x.id), docs: docs.map((x) => x.id) });
     store.set('draft:' + target, '');
-    if (target === roomId) { input.value = ''; setReply(null); shots = []; paintShots(); grow(); closePicker(); }
+    if (target === roomId) { input.value = ''; setReply(null); shots = []; docs = []; paintShots(); grow(); closePicker(); }
   } finally { sending = false; $('#send').disabled = false; }
 });
 
