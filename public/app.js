@@ -8,6 +8,8 @@ const h = (tag, props = {}, ...kids) => {
   el.append(...kids.filter((k) => k != null));
   return el;
 };
+// 글꼴은 화면을 그린 뒤에 받는다. 그 전에는 기기 글꼴로 보인다.
+document.head.append(h('link', { rel: 'stylesheet', href: 'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css' }));
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch { /* 저장 불가 환경 */ } } };
 const ALL = ['모두', '전체', '다같이', 'all'];
 
@@ -748,10 +750,12 @@ const calBack = new URLSearchParams(location.search).get('calendar');
 if (calBack !== null) history.replaceState(null, '', location.pathname);
 
 async function refresh() { S = await api('GET', '/state'); paintState(); }
+let connected = false;
 function connect() {
   events?.close();
   const es = events = new EventSource('/api/events');
-  es.onopen = () => { if (es === events) refresh().then(loadRoom).catch(() => {}); }; // 끊긴 사이의 메시지까지 다시 받는다
+  let first = !connected;
+  es.onopen = () => { if (es !== events) return; connected = true; if (first) { first = false; loadRoom().catch(() => {}); return; } refresh().then(loadRoom).catch(() => {}); }; // 다시 이어졌을 때만, 끊긴 사이의 메시지까지 다시 받는다
   es.onerror = () => { if (es === events && es.readyState === EventSource.CLOSED) setTimeout(() => { if (es === events) api('GET', '/state').then(connect).catch(() => { if (es === events) es.onerror(); }); }, 3000); };
   es.addEventListener('message', (e) => {
     if (!e.data) return;
@@ -786,6 +790,7 @@ async function start() {
   paintState();
   input.value = store.get('draft:' + roomId) || '';
   grow();
+  loadRoom().catch((e) => toast(e.message));
   connect();
   if (calBack !== null && calBack !== 'used') {
     if (calBack === 'ok') toast(S.calendar.drive ? '구글 캘린더와 드라이브를 연결했어요.' : '구글 캘린더를 연결했어요.');
@@ -815,6 +820,11 @@ if (ios && !standalone) $('#install').hidden = false;
 $('#install').onclick = async () => {
   if (installEvent) { installEvent.prompt(); installEvent = null; $('#install').hidden = true; } else toast('공유 버튼을 누르고 ‘홈 화면에 추가’를 고르세요.');
 };
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  // 새 버전이 깔리면, 쓰던 글이나 열린 창이 없을 때 한 번 새로고침해서 바로 보여 준다.
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !input.value.trim() && !document.querySelector('dialog[open]')) location.reload(); });
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 
 start().catch((e) => { showLogin(); if (!/로그인/.test(e.message)) toast(e.message); });

@@ -106,6 +106,18 @@ if [ -f /etc/caddy/Caddyfile ] && ! grep -q '# ezongai' /etc/caddy/Caddyfile; th
 cat > /etc/caddy/Caddyfile <<CADDY
 # ezongai
 $DOMAIN {
+	# 화면 파일과 데이터만 압축한다. 실시간 답변(event-stream)은 압축하면 몰려서 오므로 뺀다.
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/json*
+			header Content-Type application/manifest+json*
+		}
+	}
 	reverse_proxy 127.0.0.1:3000 {
 		flush_interval -1
 	}
