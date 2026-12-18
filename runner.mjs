@@ -87,7 +87,7 @@ export function run(p, job, push = () => {}, signal) {
       if (job.docs?.length) {
         fs.mkdirSync(path.join(dir, 'docs'));
         for (const d of job.docs) fs.writeFileSync(path.join(dir, 'docs', d.name), d.text, { mode: 0o600 });
-        job = { ...job, prompt: job.prompt.replaceAll('@@DOCS@@', path.join(dir, 'docs')) };
+        job = { ...job, prompt: job.prompt.replaceAll('@@DOCS@@', path.join(dir, 'docs')), system: (job.system || '').replaceAll('@@DOCS@@', path.join(dir, 'docs')) };
       }
       const cwd = p.cwd?.(dir, job) || path.join(dir, 'empty');
       for (const [n, c] of Object.entries(p.files(job, dir))) fs.writeFileSync(path.join(dir, n), c, { mode: 0o600 });

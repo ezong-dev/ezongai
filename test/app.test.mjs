@@ -450,6 +450,21 @@ test('문서: 글자를 뽑아 AI에게 건네고, 원본은 내려받기만 된
   assert.deepEqual(c.allow, [`read_file(${at}/file1.txt)`, `read_file(${at}/file2.txt)`]);
   assert.deepEqual(c.photos, [Buffer.byteLength('안녕하세요 워드 문서\n가 | 나'), Buffer.byteLength('[시트: 매출]\n월,금액\n1월,1200\n2월,"쉼표, 있음"')]);
   assert.ok(!c.deny.includes('read_file(*)') && c.deny.includes('command(*)'));
+  // 같은 대화에서 나중에 다시 물어도 (메시지가 많이 쌓여도) 파일을 계속 준다
+  const room2 = (await call('POST', '/rooms', {})).body.id;
+  await call('PATCH', `/rooms/${room2}`, { lead: '' }); // 메모 모드: 이름을 안 부르면 아무도 답하지 않는다
+  const big = (await up('대화.txt', Buffer.from('가'.repeat(50000) + '\n마지막 줄'))).body;
+  await call('POST', `/rooms/${room2}/messages`, { text: '', docs: [big.id] });
+  for (let i = 0; i < 14; i++) await call('POST', `/rooms/${room2}/messages`, { text: '메모 ' + i });
+  const n0 = calls().length;
+  const again = (await call('POST', `/rooms/${room2}/messages`, { text: '@제미나이 다시 분석해봐' })).body;
+  await until(async () => (await call('GET', `/rooms/${room2}/messages`)).body.list.some((m) => m.id > again.id && m.status === 'done'));
+  const c3 = calls().at(-1);
+  assert.equal(calls().length, n0 + 1);
+  assert.match(c3.m, /이 대화에 올라온 파일 전체가 파일로 주어졌다: 대화\.txt\(전체 50,006자\) → \/\S+\/docs\/file1\.txt/);
+  assert.doesNotMatch(c3.m, /@@DOCS@@/);
+  assert.deepEqual(c3.photos, [Buffer.byteLength('가'.repeat(50000) + '\n마지막 줄')]);
+  await call('DELETE', `/rooms/${room2}`);
   // 파일 읽기 기능이 없는 챗GPT는 앞부분을 글로 받는다
   const g = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 이것도', docs: [(await up('메모.txt', Buffer.from('챗GPT용 메모'))).body.id] })).body;
   await until(async () => (await msgs()).some((m) => m.id > g.id && m.status === 'done'));
