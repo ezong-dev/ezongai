@@ -384,7 +384,8 @@ const recentText = (room) => q("SELECT text, meta FROM messages WHERE room=? AND
 // 부탁할 수 있는 상대: 이 대화에 있는 다른 AI. 비서(뮤즈, 피클)는 내가 처음 말에서 이름을 불렀을 때만.
 function helpersFor(self, room, root) {
   const said = root?.kind === 'user' ? parseMentions(root.text, getBots()) : { ids: [], refs: [] };
-  return room.bots.filter((i) => i !== self && getBots().some((b) => b.id === i) && (!provider(i)?.manual || said.ids.includes(i) || said.refs.includes(i)));
+  const named = (i) => { const b = getBots().find((x) => x.id === i); return root?.kind === 'user' && b && new RegExp(`(?<![A-Za-z0-9가-힣])(?:${[b.name, ...b.aliases].map(esc).join('|')})`, 'i').test(root.text); };
+  return room.bots.filter((i) => i !== self && getBots().some((b) => b.id === i) && (!provider(i)?.manual || said.ids.includes(i) || said.refs.includes(i) || named(i)));
 }
 async function extraFor(bot, room, root, about) {
   const out = [];
@@ -470,7 +471,8 @@ async function followUp(m) {
     log('chain', { who: me.id, room: room.id, what: `@${target.name}에게 부탁`, detail: `${chain.hop + 1}번째` });
     const via = `${me.name}의 부탁`;
     if (target.manual && root?.meta.later?.includes(target.id)) return; // 사용자가 이미 맡긴 일: 모두 답한 뒤 한꺼번에 간다
-    if (target.manual) await handOffText(target, room, `[${me.name}의 부탁] ${want[2]}`, { ask: chain.root, chain: next, via });
+    const body = m.text.replace(want[0], '').trim().slice(0, 12000);
+    if (target.manual) await handOffText(target, room, `[${me.name}의 부탁] ${want[2]}` + (body ? `\n\n${me.name}이(가) 정리한 내용:\n${body}` : ''), { ask: chain.root, chain: next, via });
     else await callBot(target, room, chain.root, Number.MAX_SAFE_INTEGER, undefined, { chain: next, via, task: `위 대화에서 ${me.name}이(가) "[부탁 @${target.name}]" 줄로 너에게 부탁한 내용에 ${target.name}(으)로서 답해라. 답변만 써라.` });
     return;
   }
@@ -569,7 +571,15 @@ function handOff(bot, room, ask, why) {
     .filter((m) => m.meta.ask === ask.id && m.text)
     .map((m) => `[${provider(m.author)?.name || m.author}] ${m.text}`).join('\n\n');
   const docs = (ask.meta.docs || []).map((d) => '\n\n' + docBlock(d, 0, 20000)).join('');
-  return handOffText(bot, room, (request === DOC_ONLY ? '첨부 파일을 봐 줘.' : request) + docs + about + (prev ? `\n\n참고:\n${prev}` : ''), { ask: ask.id, files: ask.meta.files, docs: ask.meta.docs, why });
+  let before = '';
+  if (!prev && !to) { // 앞에서 오간 이야기를 모르면 비서가 무슨 일인지 알 수 없다
+    let left = 15000;
+    const rows = q("SELECT * FROM messages WHERE room=? AND id<? AND kind!='system' AND text!='' ORDER BY id DESC LIMIT 8").all(room.id, ask.id).map(rowMsg);
+    const lines = [];
+    for (const m of rows) { if (left <= 0) break; const t = `[${m.kind === 'bot' ? provider(m.author)?.name || m.author : '주인'}] ${m.text.slice(0, Math.min(4000, left))}`; left -= t.length; lines.unshift(t); }
+    if (lines.length) before = `\n\n최근 대화 (참고):\n${lines.join('\n\n')}`;
+  }
+  return handOffText(bot, room, (request === DOC_ONLY ? '첨부 파일을 봐 줘.' : request) + docs + about + (prev ? `\n\n참고:\n${prev}` : before), { ask: ask.id, files: ask.meta.files, docs: ask.meta.docs, why });
 }
 async function handOffText(bot, room, request, how) {
   log('assistant', { who: bot.id, room: room.id, what: how.via || '요청 보냄', detail: `${request.length}자${how.docs ? `, 파일 ${how.docs.length}개` : ''}${how.files ? `, 사진 ${how.files.length}장` : ''}` });

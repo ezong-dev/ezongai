@@ -146,7 +146,7 @@ test('우편함: 열쇠가 있는 앱만 자기 요청을 가져가고 답한다
   const { token } = (await call('POST', '/providers/muse/box', {})).body;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
   await call('POST', '/rooms/main/messages', { text: '@뮤즈 내일 일정 알려줘' });
-  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('내일 일정 알려줘\n\n(단톡방 안내)')));
+  const m = await until(async () => (await box('GET', '', token)).body.messages.find((x) => x.text.startsWith('내일 일정 알려줘\n\n최근 대화 (참고):\n')));
   assert.ok((await msgs()).find((x) => x.id === m.id).meta.taken);
   assert.equal((await box('GET', '', 'wrong')).code, 401);
   assert.equal((await box('GET', '', '')).code, 401);
@@ -376,6 +376,11 @@ test('AI끼리 부탁: 챗GPT가 제미나이에게 물어 받은 답으로 마�
   fs.rmSync(path.join(tmp, 'gpt-always'));
   const c = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 예약해 줘' })).body;
   await until(async () => (await msgs()).some((m) => m.id > c.id && m.text.includes('부탁을 피클에게 전하지 못했어요')));
+  // "피클이 못 본대, 네가 정리해서 전화시켜": @ 없이 이름만 말해도 부탁할 수 있고, 정리한 내용이 같이 간다
+  fs.writeFileSync(says, '정리했어요: 산림과 033-000-0000\n[부탁 @피클] 담당자에게 전화해 줘');
+  const d = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 피클이 못 본대 네가 종합해서 알아서 전화시켜' })).body;
+  const p = await until(async () => (await after(d.id)).find((m) => m.author === 'pickle'));
+  assert.match(p.meta.request, /^\[챗GPT의 부탁\] 담당자에게 전화해 줘\n\n챗GPT이\(가\) 정리한 내용:\n정리했어요: 산림과 033-000-0000/);
   fs.rmSync(says);
 });
 test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 일정은 확인을 눌러야 들어간다', async () => {
