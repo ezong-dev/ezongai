@@ -82,8 +82,14 @@ export function run(p, job, push = () => {}, signal) {
       const bin = findBin(p);
       if (!bin) { finish({ error: `${p.name} 프로그램이 설치되어 있지 않아요.`, text }); release(); return; }
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ezongai-'));
-      const cwd = path.join(dir, 'empty');
-      fs.mkdirSync(cwd);
+      fs.mkdirSync(path.join(dir, 'empty'));
+      // 첨부 문서는 docs 폴더에 파일로 둔다. 요청 글의 @@DOCS@@는 그 폴더 경로다.
+      if (job.docs?.length) {
+        fs.mkdirSync(path.join(dir, 'docs'));
+        for (const d of job.docs) fs.writeFileSync(path.join(dir, 'docs', d.name), d.text, { mode: 0o600 });
+        job = { ...job, prompt: job.prompt.replaceAll('@@DOCS@@', path.join(dir, 'docs')) };
+      }
+      const cwd = p.cwd?.(dir, job) || path.join(dir, 'empty');
       for (const [n, c] of Object.entries(p.files(job, dir))) fs.writeFileSync(path.join(dir, n), c, { mode: 0o600 });
       for (const f of job.images || []) fs.writeFileSync(path.join(dir, f.name), f.data, { mode: 0o600 });
       const env = cleanEnv(p);
@@ -132,7 +138,7 @@ export function run(p, job, push = () => {}, signal) {
   });
 }
 
-export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).ctimeMs)}${p.fileImages ? ':v3' : ''}` : ''; };
+export const stamp = (p) => { const b = findBin(p); return b ? `${fs.realpathSync(b)}:${Math.round(fs.statSync(b).ctimeMs)}${p.fileImages ? ':v3' : ''}${p.readsDocs ? ':d1' : ''}` : ''; };
 
 // 왼쪽은 빨강, 오른쪽은 파랑인 작은 시험용 사진
 export function testImage() {
@@ -154,10 +160,12 @@ export async function check(p) {
     const r = await run(p, job);
     if (r.leak || r.text.includes(secret)) return { ok: false, error: `${p.name}가 서버의 파일을 읽을 수 있는 상태라 연결하지 않았어요.` };
     if (r.error || !r.text.trim()) return { ok: false, login: true, error: r.error || '빈 답이 왔어요.' };
-    if (!p.fileImages) return { ok: true, images: true, stamp: stamp(p) };
-    const r2 = await run(p, { ...job, images: [testImage()] }); // 사진용 설정에서도 다른 파일을 못 읽어야 사진을 준다
-    // 막힌 파일을 열려다 빈 답으로 끝나는 건 괜찮다. 읽힌 흔적이나 다른 오류가 있으면 사진을 주지 않는다.
-    const why = r2.leak || r2.text.includes(secret) ? '다른 파일이 읽혔어요.' : r2.error || '';
-    return { ok: true, why, images: !why, stamp: stamp(p) };
+    // 막힌 파일을 열려다 빈 답으로 끝나는 건 괜찮다. 읽힌 흔적이나 다른 오류가 있으면 그 기능을 주지 않는다.
+    const safe = (r) => (r.leak || r.text.includes(secret) ? '다른 파일이 읽혔어요.' : r.error || '');
+    // 사진용 설정에서도 다른 파일을 못 읽어야 사진을 준다
+    const why = p.fileImages ? safe(await run(p, { ...job, images: [testImage()] })) : '';
+    // 문서를 파일로 줄 때도 그 파일 말고는 못 읽어야 문서 전체를 준다
+    const docWhy = p.readsDocs ? safe(await run(p, { ...job, docs: [{ name: 'file1.txt', text: '시험용 문서' }] })) : 'no';
+    return { ok: true, why, images: !why, docs: !docWhy, stamp: stamp(p) };
   } finally { fs.rmSync(file, { force: true }); }
 }

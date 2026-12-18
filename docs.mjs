@@ -5,7 +5,7 @@ import zlib from 'node:zlib';
 
 export class DocError extends Error {}
 export const MAX_DOC_BYTES = 20e6;
-const MAX_TEXT = 300000; // 저장하는 글자 수. AI에게는 이 중 일부만 건넨다.
+const MAX_TEXT = 2e6; // 저장하는 글자 수. AI에게는 이 중 일부만 건넨다.
 
 // zip 안의 파일 목록과 내용 (docx, xlsx, pptx, hwpx는 zip이다)
 function unzip(buf) {

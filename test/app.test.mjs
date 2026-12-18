@@ -219,8 +219,11 @@ test('사진: 올린 사진만 부른 AI와 비서에게 전달된다', async ()
   const blind = await until(async () => { const x = (await msgs()).at(-1); return x.author === 'gemini' && x.status === 'done' && x; });
   assert.match(blind.meta.note, /사진을 볼 수 없어서/);
   assert.deepEqual(calls().at(-1).photos, []);
+  const cat = async () => (await call('GET', '/state')).body.catalog.find((c) => c.id === 'gemini');
+  assert.equal((await cat()).docs, false); // 다른 파일이 읽히면 문서도 파일로 주지 않는다
   fs.rmSync(mode);
   await recheck(true);
+  assert.equal((await cat()).docs, true);
   // 비서는 자기가 맡은 요청의 사진만 열쇠로 받는다
   const key = (await call('POST', '/providers/muse/box', {})).body.token;
   const other = (await call('POST', '/providers/pickle/box', {})).body.token;
@@ -415,9 +418,20 @@ test('문서: 글자를 뽑아 AI에게 건네고, 원본은 내려받기만 된
   const a = (await call('POST', '/rooms/main/messages', { text: '@제미나이 요약해 줘', docs: [word.body.id, sheet.id] })).body;
   assert.deepEqual(a.meta.docs.map((d) => d.name), ['보고서.docx', '매출.xlsx']);
   await until(async () => (await msgs()).some((m) => m.id > a.id && m.status === 'done'));
-  const p = calls().at(-1).m;
-  assert.match(p, /\[나, 파일 첨부\] @제미나이 요약해 줘\n\n\[첨부 파일 1: 보고서\.docx\]\n<<<\n안녕하세요 워드 문서\n가 \| 나\n>>>/);
-  assert.match(p, /\[첨부 파일 2: 매출\.xlsx\]\n<<<\n\[시트: 매출\]\n월,금액\n1월,1200\n2월,"쉼표, 있음"\n>>>/);
+  // 제미나이는 파일을 직접 읽을 수 있어서 전체를 파일로 받고, 그 파일만 읽도록 허락된다
+  const c = calls().at(-1);
+  const at = /전체 내용은 (\S+)\/file1\.txt 파일에 있다/.exec(c.m)?.[1];
+  assert.ok(at, c.m);
+  assert.match(c.m, /\[나, 파일 첨부\] @제미나이 요약해 줘\n\n\[첨부 파일 1: 보고서\.docx — 전체 17자\. 전체 내용은 \S+ 파일에 있다\]\n앞부분:\n<<<\n안녕하세요 워드 문서\n가 \| 나\n>>>/);
+  assert.match(c.m, /\[첨부 파일 2: 매출\.xlsx — 전체 \d+자\. 전체 내용은 \S+\/file2\.txt 파일에 있다\]/);
+  assert.match(c.m, /끝까지 나눠서 다 읽고 답해라/);
+  assert.deepEqual(c.allow, [`read_file(${at}/file1.txt)`, `read_file(${at}/file2.txt)`]);
+  assert.deepEqual(c.photos, [Buffer.byteLength('안녕하세요 워드 문서\n가 | 나'), Buffer.byteLength('[시트: 매출]\n월,금액\n1월,1200\n2월,"쉼표, 있음"')]);
+  assert.ok(!c.deny.includes('read_file(*)') && c.deny.includes('command(*)'));
+  // 파일 읽기 기능이 없는 챗GPT는 앞부분을 글로 받는다
+  const g = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 이것도', docs: [(await up('메모.txt', Buffer.from('챗GPT용 메모'))).body.id] })).body;
+  await until(async () => (await msgs()).some((m) => m.id > g.id && m.status === 'done'));
+  assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).prompt, /\[첨부 파일: 메모\.txt\]\n<<<\n챗GPT용 메모\n>>>/);
   const b = (await call('POST', '/rooms/main/messages', { text: '', docs: [pdf.id, csv.id] })).body;
   assert.equal(b.text, '(파일)');
   await until(async () => (await msgs()).some((m) => m.id > b.id && m.kind === 'bot' && m.status === 'done'));
