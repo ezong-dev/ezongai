@@ -171,6 +171,18 @@ export function parseMentions(text, bots) {
   }
   return { ids, all, at, refs: refs.filter((i) => !ids.includes(i)) };
 }
+// "전화는 피클 시켜", "@피클한테 맡겨"처럼 비서(뮤즈, 피클)에게 일을 시키라는 말. @가 없어도 된다.
+const DO_VERB = '(?:시켜|시키|맡겨|맡기|부탁|전화|연락|불러|물어|알아봐|확인|처리|해\\s*줘|해\\s*봐|하라고|해라|좀)';
+export function taskNames(text, bots) {
+  const out = [];
+  for (const b of bots) {
+    if (!b.manual) continue;
+    const names = [b.name, ...b.aliases].map(esc).join('|');
+    const re = new RegExp(`(?<![A-Za-z0-9가-힣._])@?(?:${names})(?:한테|에게|더러|께|보고|이가|이|가|는|도)?\\s*${DO_VERB}`, 'i');
+    if (re.test(text)) out.push(b.id);
+  }
+  return out;
+}
 const OBJ = /^(?:한테서?|에게서?|께(?!서)|더러|이랑|랑|하고|와|과|의|를|을)(?=$|[\s.,!?~)」』"'])/;
 const OBJ_SPACED = /^\s+(?:한테서?|에게서?|께(?!서)|더러)(?=$|[\s.,!?~)」』"'])/;
 
@@ -457,6 +469,7 @@ async function followUp(m) {
     const next = { root: chain.root, hop: chain.hop + 1, from: me.id, back: m.id };
     log('chain', { who: me.id, room: room.id, what: `@${target.name}에게 부탁`, detail: `${chain.hop + 1}번째` });
     const via = `${me.name}의 부탁`;
+    if (target.manual && root?.meta.later?.includes(target.id)) return; // 사용자가 이미 맡긴 일: 모두 답한 뒤 한꺼번에 간다
     if (target.manual) await handOffText(target, room, `[${me.name}의 부탁] ${want[2]}`, { ask: chain.root, chain: next, via });
     else await callBot(target, room, chain.root, Number.MAX_SAFE_INTEGER, undefined, { chain: next, via, task: `위 대화에서 ${me.name}이(가) "[부탁 @${target.name}]" 줄로 너에게 부탁한 내용에 ${target.name}(으)로서 답해라. 답변만 써라.` });
     return;
@@ -515,12 +528,22 @@ async function respond(room, ask) {
   const missing = ids.filter((id) => !inRoom(id)).map((id) => bots.find((b) => b.id === id).name);
   if (missing.length) addMessage(room.id, 'system', '', `${missing.join(', ')} 님은 이 대화에 없어요. 초대·관리에서 부를 수 있어요.`);
 
+  // "전화는 피클 시켜"처럼 비서에게 일을 맡긴 말: 다른 AI들이 먼저 답하고, 그 답을 들고 비서가 이어서 한다.
+  const later = taskNames(ask.text, bots).filter((id) => inRoom(id) && !ids.includes(id) && (all || ids.length || to));
+  if (later.length) { ask.meta.later = later; saveMessage(ask); }
+  const thenAssistants = () => {
+    for (const id of later) {
+      const b = getBots().find((x) => x.id === id);
+      if (b && getRoom(room.id) && !stoppedChains.has(ask.id)) handOff(b, room, ask, '앞 AI들의 답을 받아서').catch((e) => console.error(e));
+    }
+  };
   if (all) {
     // @모두: 서로의 답을 보지 않고 동시에 답한다. 비서(뮤즈, 피클)는 이름을 따로 불렀을 때만 답한다.
     const here = bots.filter((b) => inRoom(b.id));
-    const list = here.filter((b) => !b.manual || ids.includes(b.id));
-    if (!list.length) addMessage(room.id, 'system', '', '뮤즈와 피클은 이름을 불러야 답해요.');
+    const list = here.filter((b) => (!b.manual || ids.includes(b.id)) && !later.includes(b.id));
+    if (!list.length && !later.length) addMessage(room.id, 'system', '', '뮤즈와 피클은 이름을 불러야 답해요.');
     await Promise.all(list.map((b) => (b.manual ? handOff(b, room, ask) : callBot(b, room, ask.id, ask.id))));
+    thenAssistants();
     return;
   }
   // 여러 명을 부르면 부른 순서대로 답해서, 뒤 AI가 앞 AI의 답을 보고 이어받는다.
@@ -531,6 +554,7 @@ async function respond(room, ask) {
     if (b.manual) handOff(b, room, ask, why).catch((e) => console.error(e));
     else await callBot(b, room, ask.id, Number.MAX_SAFE_INTEGER, why);
   }
+  thenAssistants();
   stoppedChains.delete(ask.id);
 }
 

@@ -173,6 +173,17 @@ test('@모두에는 뮤즈와 피클이 답하지 않는다', async () => {
   assert.equal((await got()).length, 2);
   await call('PATCH', '/rooms/main', { bots });
 });
+test('"@모두 … 전화는 피클 시켜": AI들이 먼저 답하고, 그 답을 들고 피클이 이어서 한다', async () => {
+  const last = (await msgs()).at(-1).id;
+  await call('POST', '/rooms/main/messages', { text: '@모두 내일 안반데기 입산통제 확인해 봐 그리고 담당자 전화는 피클 시켜' });
+  const got = () => msgs().then((l) => l.filter((m) => m.id > last && m.kind === 'bot'));
+  const p = await until(async () => (await got()).find((m) => m.author === 'pickle'));
+  const l = await got();
+  assert.deepEqual(l.filter((m) => m.author !== 'pickle').map((m) => m.author).sort(), ['gemini', 'gpt']);
+  assert.ok(l.filter((m) => m.author !== 'pickle').every((m) => m.status === 'done' && m.id < p.id)); // 다른 AI가 다 답한 뒤
+  assert.match(p.meta.request, /참고:\n\[제미나이\]/);
+  assert.ok(!(await got()).some((m) => m.author === 'muse'));
+});
 test('답장은 이름을 안 써도 그 말을 한 AI에게 간다', async () => {
   const send = (text, reply) => call('POST', '/rooms/main/messages', { text, reply });
   const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot');
