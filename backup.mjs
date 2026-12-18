@@ -28,7 +28,7 @@ async function lock(src, dst, pass) {
   await pipeline(fs.createReadStream(src), zlib.createGzip(), crypto.createCipheriv('aes-256-cbc', k.subarray(0, 32), k.subarray(32)), out);
 }
 
-export function createBackup({ dir, onChange, pollMs = 0 }) {
+export function createBackup({ dir, onChange, onLog = () => {}, pollMs = 0 }) {
   const file = path.join(dir, 'backup.json');
   let s = {};
   try { s = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 아직 연결 전 */ }
@@ -107,9 +107,10 @@ export function createBackup({ dir, onChange, pollMs = 0 }) {
       if (!s.refresh) return Promise.reject(new BackupError('먼저 구글 드라이브를 연결해 주세요.'));
       running ||= (async () => {
         s.tried = Date.now();
-        try { await work(); } catch (e) {
+        try { await work(); onLog({ ms: Date.now() - s.tried, what: '백업', detail: '구글 드라이브에 올림' }); } catch (e) {
           if (!(e instanceof BackupError)) console.error('백업 실패:', e.message);
           s.error = e instanceof BackupError ? e.message : '백업하지 못했어요. 잠시 뒤 다시 해 볼게요.';
+          onLog({ ok: false, ms: Date.now() - s.tried, what: '백업', detail: e instanceof BackupError ? e.message : e.message || String(e) });
           throw new BackupError(s.error);
         } finally { running = null; save(); }
       })();

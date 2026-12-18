@@ -280,6 +280,8 @@ function paintState() {
   $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.drive ? '캘린더·드라이브' : S.calendar.connected ? '캘린더만' : '꺼짐';
   $('#calBtn').classList.toggle('bad', !!S.calendar.error);
   if (calDlg.open) paintCal();
+  $('#logBtn small').textContent = S.errorsToday ? `오늘 실패 ${S.errorsToday}` : '';
+  $('#logBtn').classList.toggle('bad', !!S.errorsToday);
   $('#backupBtn small').textContent = backupState();
   $('#backupBtn').classList.toggle('bad', !!S.backup.error);
   if (backupDlg.open) paintBackup();
@@ -828,6 +830,38 @@ function checkVersion() {
   navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {});
   setTimeout(reloadNow, 6000);
 }
+/* ---------- 작업 기록: 문제가 생겼을 때 무엇이 왜 실패했는지 본다 ---------- */
+const logDlg = $('#logDlg');
+const AREAS = [['', '전체'], ['ai', 'AI 답변'], ['assistant', '비서(피클·뮤즈)'], ['chain', 'AI끼리 부탁'], ['check', '연결 시험'], ['google', '구글 연동'], ['drive', '드라이브'], ['backup', '백업'], ['file', '파일'], ['server', '서버']];
+const areaName = Object.fromEntries(AREAS);
+let logRows = [];
+const who = (id) => (id ? (S.bots.find((b) => b.id === id) || S.catalog.find((c) => c.id === id))?.name || id : '');
+const roomName = (id) => S.rooms.find((r) => r.id === id)?.name || '';
+const secs = (ms) => (ms == null ? '' : ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(ms < 10e3 ? 1 : 0)}초`);
+const stamp = (ts) => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()} ${d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}`; };
+const logLine = (r) => [stamp(r.ts), areaName[r.area] || r.area, who(r.who), r.ok ? '성공' : '실패', r.what, secs(r.ms), roomName(r.room) && `대화: ${roomName(r.room)}`, r.detail].filter(Boolean).join(' · ');
+async function loadLogs(more) {
+  const f = $('form', logDlg);
+  const qs = new URLSearchParams({ area: f.area.value, err: f.err.checked ? '1' : '', ...(more && logRows.length && { before: logRows.at(-1).id }) });
+  const r = await api('GET', '/logs?' + qs);
+  logRows = more ? [...logRows, ...r.list] : r.list;
+  $('.hint', logDlg).textContent = `최근 ${r.days}일 기록이 남아요. 대화 내용은 남기지 않아요. 오늘 실패 ${r.errorsToday}건.`;
+  $('.logs', logDlg).replaceChildren(...(logRows.length ? logRows.map((x) => h('li', { className: x.ok ? '' : 'bad' },
+    h('div', {}, h('time', {}, stamp(x.ts)), h('b', {}, areaName[x.area] || x.area), x.who ? h('span', {}, who(x.who)) : null, h('span', { className: 'res' }, x.ok ? '성공' : '실패'), x.ms != null ? h('small', {}, secs(x.ms)) : null),
+    h('p', {}, x.what, x.detail ? h('small', {}, x.detail) : null))) : [h('li', { className: 'empty' }, '기록이 없어요.')]));
+  $('.more', logDlg).hidden = r.list.length < 200;
+}
+$('#logBtn').onclick = guard(async () => {
+  const f = $('form', logDlg);
+  if (!f.area.options.length) f.area.append(...AREAS.map(([v, t]) => h('option', { value: v }, t)));
+  drawer(false);
+  await loadLogs();
+  logDlg.showModal();
+});
+$('form', logDlg).area.onchange = $('form', logDlg).err.onchange = guard(() => loadLogs());
+$('.more', logDlg).onclick = guard(() => loadLogs(true));
+$('.copy', logDlg).onclick = () => copy(logRows.map(logLine).join('\n') || '기록 없음', '기록을 복사했어요. 그대로 붙여 넣어 물어보세요.');
+
 async function refresh() { S = await api('GET', '/state'); paintState(); }
 let connected = false;
 function connect() {

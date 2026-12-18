@@ -534,6 +534,24 @@ test('화면 버전을 알려 줘서, 새로 배포되면 열린 앱이 새로�
   const v = (await call('GET', '/state')).body.version;
   assert.equal(v, /ezongai-v\d+/.exec(fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8'))[0]);
 });
+test('작업 기록: 무엇이 성공·실패했는지 남고, 대화 내용은 남지 않는다', async () => {
+  assert.equal((await fetch(U + '/api/logs')).status, 401);
+  const all = (await call('GET', '/logs')).body;
+  const areas = new Set(all.list.map((x) => x.area));
+  for (const a of ['server', 'ai', 'check', 'file', 'drive', 'google', 'chain', 'assistant', 'backup']) assert.ok(areas.has(a), a);
+  const ai = all.list.find((x) => x.area === 'ai' && x.ok);
+  assert.match(ai.detail, /^\d+자 답, 모델 /);
+  assert.ok(ai.ms >= 0 && ai.who && ai.room);
+  assert.ok(all.list.some((x) => x.area === 'file' && !x.ok && /옛날\.hwp/.test(x.detail)));
+  assert.ok(all.list.some((x) => x.area === 'backup' && !x.ok && /원본과 달라요/.test(x.detail)));
+  assert.ok(all.list.some((x) => x.area === 'check' && /한도 초과/.test(x.what)));
+  const errs = (await call('GET', '/logs?err=1')).body;
+  assert.ok(errs.list.length && errs.list.every((x) => !x.ok));
+  assert.ok(errs.errorsToday >= errs.list.length || errs.list.length === 200);
+  assert.ok((await call('GET', '/logs?area=drive')).body.list.every((x) => x.area === 'drive'));
+  assert.ok(!JSON.stringify(all.list).includes('가계부에 3월 1500 넣어줘')); // 대화 내용은 남기지 않는다
+  assert.equal(typeof (await call('GET', '/state')).body.errorsToday, 'number');
+});
 test('서버 파일은 밖에서 열 수 없다', async () => {
   for (const p of ['/server.mjs', '/%2e%2e/server.mjs', '/..%2fpackage.json']) assert.equal((await fetch(U + p)).status, 404);
 });

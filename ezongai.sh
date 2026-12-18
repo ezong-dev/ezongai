@@ -15,6 +15,12 @@ case "${1:-}" in
     as touch "/var/lib/ezongai/connect-$2"
     echo; echo "단톡방에 자동으로 연결하고 있어요. 1분쯤 뒤에 단톡방을 보세요." ;;
   logs) journalctl -u ezongai -n "${2:-100}" --no-pager ;;
+  # 작업 기록에서 실패만 최근 순으로. 서버 화면에서 한글이 깨지면 'en'을 붙이면 영어 기호로 보여 준다.
+  errors) node --no-warnings -e '
+const{DatabaseSync}=require("node:sqlite");const d=new DatabaseSync("/var/lib/ezongai/ezongai.db",{readOnly:true});
+const plain=process.argv[2]==="en";const t=(x)=>plain?encodeURIComponent(x).replace(/%20/g," "):x;
+for(const r of d.prepare("SELECT * FROM logs WHERE ok=0 ORDER BY id DESC LIMIT 30").all().reverse())
+console.log(new Date(r.ts+9*3600e3).toISOString().slice(5,19).replace("T"," "),r.area,r.who,r.ms==null?"":r.ms+"ms",t(r.what),"|",t(r.detail))' "${2:-}" ;;
   restart) systemctl restart ezongai; echo "다시 켰어요." ;;
   status) systemctl --no-pager --lines=0 status ezongai || true; echo "주소: https://$(cat $CONF/domain)" ;;
   update) SRC=$(cat $CONF/source); git -c safe.directory="$SRC" -C "$SRC" pull --ff-only; exec bash "$SRC/install.sh" ;;
@@ -36,7 +42,8 @@ case "${1:-}" in
   *) cat <<'H'
 sudo ezongai login claude|gemini|gpt   AI 계정 로그인
 sudo ezongai update                깃의 새 코드로 업데이트
-sudo ezongai status|logs|restart   상태, 기록, 다시 켜기
+sudo ezongai status|logs|restart   상태, 서버 기록, 다시 켜기
+sudo ezongai errors [en]           최근 실패 30개 (en: 한글이 깨질 때)
 sudo ezongai password              단톡방 비밀번호 바꾸기
 sudo ezongai photo                 AI들이 사진을 보는지 확인 (사용량을 조금 씀)
 sudo ezongai backup                대화와 사진 백업 (서버 안에)
