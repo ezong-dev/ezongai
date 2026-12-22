@@ -28,7 +28,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 before(async () => {
   google = await fakeGoogle();
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, GOOGLE_SLIDES_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, REPORT_WAIT_MS: '300,300', REPORT_TICK_MS: 100, FAKE_LOG: log, FAKE_MODE: mode } });
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, GOOGLE_SLIDES_URL: google.url, GOOGLE_DOCS_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, REPORT_WAIT_MS: '300,300', REPORT_TICK_MS: 100, FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
 after(() => { srv.kill(); google.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -544,7 +544,7 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   fs.rmSync(path.join(tmp, 'gpt-says'));
   assert.equal(pm.text, '만들게요.');
   const [sl, dc] = pm.meta.edits;
-  assert.deepEqual([sl.op, sl.title, sl.color, sl.folder, sl.slides], ['slides', '백패킹 비교', '초록', 'fold1abcdefghij', [{ title: '백패킹 비교', lines: ['6박7일 후보'] }, { title: '키르기스스탄', lines: ['7~8월', '직항 있음'] }]]);
+  assert.deepEqual([sl.op, sl.title, sl.color, sl.folder, sl.slides], ['slides', '백패킹 비교', '초록', 'fold1abcdefghij', [{ title: '백패킹 비교', blocks: [{ kind: 'bullets', lines: ['6박7일 후보'] }] }, { title: '키르기스스탄', blocks: [{ kind: 'bullets', lines: ['7~8월', '직항 있음'] }] }]]);
   assert.equal(dc.op, 'doc');
   assert.equal(google.pres, undefined);
   google.dfiles.pres1abcdefghij = { name: '백패킹 비교', mimeType: 'application/vnd.google-apps.presentation', text: '' };
@@ -581,6 +581,19 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   assert.deepEqual(am.meta.edits.map((x) => [x.op, x.auto]), [['trash', true], ['rename', true]]);
   assert.deepEqual(google.patched.slice(-2).map((x) => x.body), [{ trashed: true }, { name: '새 가계부' }]);
   assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).system, /바로 반영/);
+  // 무엇이든 고치기(바로 반영), 공유·영구 삭제는 바로 반영이어도 확인을 기다린다
+  google.dfiles.doc1abcdefghij = { name: '준비물', mimeType: 'application/vnd.google-apps.document', text: '준비물' };
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '고칠게요.\n[구글 고치기 #doc1abcdefghij]\n[{"replaceAllText":{"containsText":{"text":"텐트","matchCase":true},"replaceText":"2인용 텐트"}}]\n[끝]\n[공유 #doc1abcdefghij friend@example.com 편집]\n[영구 삭제 #doc1abcdefghij]');
+  const r0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 고치고 공유해' })).body;
+  const rm2 = await until(async () => (await drMsgs()).find((m) => m.id > r0.id && m.meta.edits?.[0]?.state === 'done'));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.deepEqual(rm2.meta.edits.map((x) => [x.op, x.state]), [['raw', 'done'], ['share', 'wait'], ['purge', 'wait']]);
+  assert.deepEqual(google.docEdits.at(-1), { id: 'doc1abcdefghij', requests: [{ replaceAllText: { containsText: { text: '텐트', matchCase: true }, replaceText: '2인용 텐트' } }] });
+  assert.equal(google.shared, undefined);
+  assert.equal((await call('POST', `/messages/${rm2.id}/edits/1`, { ok: true })).code, 200);
+  assert.deepEqual(google.shared, [{ id: 'doc1abcdefghij', notify: 'true', type: 'user', role: 'writer', emailAddress: 'friend@example.com' }]);
+  assert.equal((await call('POST', `/messages/${rm2.id}/edits/2`, { ok: true })).code, 200);
+  assert.deepEqual(google.purged, ['doc1abcdefghij']);
   await call('POST', '/drive/auto', { on: false });
   await call('DELETE', `/rooms/${dr}`);
   await call('DELETE', '/calendar');

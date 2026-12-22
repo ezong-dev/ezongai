@@ -15,6 +15,7 @@ const OLD_DRIVE = ['https://www.googleapis.com/auth/drive.readonly', 'https://ww
 const has = (got, list) => { const g = String(got || '').split(/\s+/); return list.every((x) => g.includes(x)); };
 const SHEETS = process.env.GOOGLE_SHEETS_URL || 'https://sheets.googleapis.com';
 const SLIDES = process.env.GOOGLE_SLIDES_URL || 'https://slides.googleapis.com';
+const DOCS = process.env.GOOGLE_DOCS_URL || 'https://docs.googleapis.com';
 const TZ = 'Asia/Seoul';
 const DAY = 864e5;
 export class CalendarError extends Error {}
@@ -99,7 +100,7 @@ export function createCalendar({ dir, onChange }) {
     if (r.ok) return raw ? Buffer.from(await r.arrayBuffer()) : r.json();
     const e = await r.json().catch(() => ({}));
     const why = `${e.error?.errors?.[0]?.reason || e.error?.status || ''} ${JSON.stringify(e.error?.details || '')}`;
-    if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError(`구글 클라우드에서 ${/slides/.test(url) ? 'Google Slides API' : /sheets/.test(url) ? 'Google Sheets API' : 'Google Drive API'}가 아직 꺼져 있어요.`);
+    if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError(`구글 클라우드에서 ${/slides/.test(url) ? 'Google Slides API' : /docs\.googleapis|documents/.test(url) ? 'Google Docs API' : /sheets/.test(url) ? 'Google Sheets API' : 'Google Drive API'}가 아직 꺼져 있어요.`);
     if (r.status === 403 && /insufficient|PERMISSION_DENIED|ACCESS_TOKEN_SCOPE/i.test(why)) throw new CalendarError('구글 드라이브 권한이 없어요. 왼쪽 아래 구글 연동 화면에서 드라이브 허용을 눌러 주세요.');
     if (r.status === 404) throw new CalendarError('그 파일을 찾지 못했어요. 지워졌거나 볼 권한이 없을 수 있어요.');
     throw new CalendarError(`구글에서 처리하지 못했어요. (${r.status} ${(e.error?.message || why).trim().slice(0, 200)})`);
@@ -118,7 +119,7 @@ export function createCalendar({ dir, onChange }) {
 
   return {
     status: () => ({ connected: !!s.refresh, drive: !!s.refresh && (has(s.scopes, DRIVE_SCOPES) || has(s.scopes, OLD_DRIVE)), full: !!s.refresh && has(s.scopes, DRIVE_SCOPES), ...(s.error && { error: s.error }) }),
-    google, api: API, sheets: SHEETS, slides: SLIDES,
+    google, api: API, sheets: SHEETS, slides: SLIDES, docs: DOCS,
     // 1단계: 구글 승인 화면 주소를 만든다. back은 승인 뒤 돌아올 이 앱의 주소.
     begin({ id, secret, back, drive }) {
       // 드라이브 권한만 더할 때는 저장해 둔 열쇠를 그대로 쓴다.

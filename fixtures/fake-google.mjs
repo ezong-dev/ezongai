@@ -30,6 +30,9 @@ export async function fakeGoogle() {
     // 슬라이드, 문서 올리기, 파일 고치기
     if (u.pathname === '/v1/presentations' && req.method === 'POST') { g.pres = { title: JSON.parse(body).title }; return send({ presentationId: 'pres1abcdefghij', slides: [{ objectId: 'p0' }] }); }
     if (/^\/v1\/presentations\/[\w-]+:batchUpdate$/.test(u.pathname)) { g.pres.requests = JSON.parse(body).requests; return send({}); }
+    if (/^\/v1\/documents\/[\w-]+:batchUpdate$/.test(u.pathname)) { g.docEdits = [...(g.docEdits || []), { id: u.pathname.split('/').at(-1).split(':')[0], requests: JSON.parse(body).requests }]; return send({}); }
+    if (/^\/drive\/v3\/files\/[\w-]+\/permissions$/.test(u.pathname) && req.method === 'POST') { g.shared = [...(g.shared || []), { id: u.pathname.split('/')[4], notify: u.searchParams.get('sendNotificationEmail'), ...JSON.parse(body) }]; return send({ id: 'perm1' }); }
+    if (req.method === 'DELETE' && /^\/drive\/v3\/files\/[\w-]+$/.test(u.pathname) && g.dfiles?.[u.pathname.split('/').at(-1)]) { g.purged = [...(g.purged || []), u.pathname.split('/').at(-1)]; res.writeHead(204); return res.end(); }
     if (u.pathname === '/upload/drive/v3/files' && u.searchParams.get('uploadType') === 'multipart') { g.upload = { type: req.headers['content-type'], body: body.toString() }; return send({ id: 'doc1abcdefghij', webViewLink: 'https://docs.google.com/document/d/doc1abcdefghij/edit' }); }
     if (req.method === 'PATCH' && /^\/drive\/v3\/files\/[\w-]+$/.test(u.pathname)) { g.patched = [...(g.patched || []), { id: u.pathname.split('/').at(-1), add: u.searchParams.get('addParents'), remove: u.searchParams.get('removeParents'), body: JSON.parse(body.toString() || '{}') }]; return send({ webViewLink: 'https://drive.google.com/x' }); }
     const df = /^\/drive\/v3\/files\/([\w-]+)(\/export)?$/.exec(u.pathname);

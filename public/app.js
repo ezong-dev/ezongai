@@ -176,10 +176,14 @@ const EDIT_DONE = {
   move: { done: '옮겼어요', no: '옮기지 않았어요', busy: '옮기는 중…' },
   rename: { done: '이름을 바꿨어요', no: '바꾸지 않았어요', busy: '바꾸는 중…' },
   trash: { done: '휴지통으로 옮겼어요 (30일 안에 되살릴 수 있어요)', no: '지우지 않았어요', busy: '휴지통으로 옮기는 중…' },
+  raw: { done: '고쳤어요', no: '고치지 않았어요', busy: '고치는 중…' },
+  share: { done: '공유했어요', no: '공유하지 않았어요', busy: '공유하는 중…' },
+  purge: { done: '영구 삭제했어요', no: '지우지 않았어요', busy: '지우는 중…' },
 };
 const inFolder = (e) => (e.folder ? ' · 폴더 안에' : '');
 const editTitle = (e) => ({
   style: `시트 꾸미기 · ${e.range || '첫 시트'}`, create: `새 구글 시트 만들기 · ${e.title}`, slides: `새 구글 슬라이드 만들기 · ${e.title}`, doc: `새 구글 문서 만들기 · ${e.title}`,
+  raw: '구글 파일 고치기', share: `공유 · ${e.who === '링크' ? '링크가 있는 누구나' : e.who} (${e.role})`, purge: '영구 삭제 (되살릴 수 없어요)',
   folder: `새 폴더 만들기 · ${e.title}`, move: '파일 옮기기', rename: `이름 바꾸기 → ${e.title}`, trash: '휴지통으로 옮기기', write: `시트 덮어쓰기 · ${e.range}부터`,
 }[e.op] || `시트 행 추가 · ${e.range}`);
 const editSub = (e) => {
@@ -188,7 +192,9 @@ const editSub = (e) => {
   if (e.op === 'doc') return `구글 문서${inFolder(e)}`;
   if (e.op === 'folder') return `드라이브${e.folder ? ' 폴더 안' : ' 맨 바깥'}에 만들어요`;
   if (e.op === 'move') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}… → 폴더 #${e.folder.slice(0, 8)}…`;
-  if (e.op === 'rename' || e.op === 'trash') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}…`;
+  if (e.op === 'raw') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}… · 요청 ${e.requests.length}개`;
+  if (e.op === 'share' || e.op === 'purge') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}… · 항상 확인을 눌러야 해요`;
+  if (e.op === 'rename' || e.op === 'trash' || e.op === 'share' || e.op === 'purge') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}…`;
   return `${e.rows.length}행 × ${Math.max(0, ...e.rows.map((r) => r.length))}열${e.color ? ` · ${e.color} 꾸미기` : ''}${inFolder(e)}`;
 };
 // AI가 제안한 시트 수정. 내가 확인을 눌러야 구글 시트에 들어간다.
@@ -201,7 +207,7 @@ function editsEl(m) {
     e.state === 'wait' ? h('div', { className: 'acts' },
       h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/edits/${i}`, { ok: false })) }, '취소'),
       h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast((EDIT_DONE[e.op] || done).done + '.'); }) }, '확인'))
-      : h('small', {}, ((EDIT_DONE[e.op] || done)[e.state] || '') + (e.auto ? ' (바로 반영)' : ''), e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, { slides: ' 슬라이드 열기', doc: ' 문서 열기', folder: ' 폴더 열기', move: ' 폴더 열기', trash: ' 휴지통 열기', rename: ' 파일 열기' }[e.op] || ' 시트 열기') : ''))));
+      : h('small', {}, ((EDIT_DONE[e.op] || done)[e.state] || '') + (e.auto ? ' (바로 반영)' : ''), e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, { raw: ' 파일 열기', share: ' 파일 열기', slides: ' 슬라이드 열기', doc: ' 문서 열기', folder: ' 폴더 열기', move: ' 폴더 열기', trash: ' 휴지통 열기', rename: ' 파일 열기' }[e.op] || ' 시트 열기') : ''))));
 }
 // AI가 제안한 일정. 내가 확인을 눌러야 구글 캘린더에 들어간다.
 const day = (x) => (x ? `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8))}${x.time ? ' ' + x.time : ''}` : '');

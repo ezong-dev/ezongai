@@ -1,6 +1,7 @@
 // 구글 드라이브: AI가 파일을 찾고 읽고, 구글 시트는 내가 확인을 눌러야 고친다. 지우기·옮기기는 하지 않는다.
 import { CalendarError } from './calendar.mjs';
 import { DocError, MAX_DOC_BYTES, readDoc } from './docs.mjs';
+import { slidePreview, slideRequests, slidesOf } from './slides.mjs';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 const KIND = { 'application/vnd.google-apps.document': '구글 문서', 'application/vnd.google-apps.spreadsheet': '구글 시트', 'application/vnd.google-apps.presentation': '구글 슬라이드', [FOLDER]: '폴더' };
@@ -56,21 +57,14 @@ function titleOpts(raw) {
   for (const o of opts) { const f = /#([\w-]{10,})/.exec(o); if (f) folder = f[1]; else if (o) color = colorOf(o); }
   return { title: t.replace(/^["'“]|["'”]$/g, '').slice(0, 100), color, folder };
 }
-// 슬라이드 본문: "# 제목" 줄이 새 장. 그 아래 줄들이 내용(글머리).
-function slidesOf(body) {
-  const out = [];
-  for (const line of body.split('\n')) {
-    const h1 = /^\s*#{1,3}\s+(.+)$/.exec(line);
-    if (h1) { out.push({ title: h1[1].trim().slice(0, 200), lines: [] }); continue; }
-    const t = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
-    if (!t) continue;
-    if (!out.length) out.push({ title: '', lines: [] });
-    out.at(-1).lines.push(t.slice(0, 500));
-  }
-  return out.slice(0, 40).map((x) => ({ ...x, lines: x.lines.slice(0, 15) }));
-}
 const MAKE = /^[ \t>*-]*\[(슬라이드|문서) 만들기\][ \t]*([^\n]{1,200})\n([\s\S]*?)\n[ \t]*\[끝\][ \t]*$/gm;
 const FILEOP = /^[ \t>*-]*\[(?:폴더 만들기\][ \t]*([^\n]{1,200})|파일 이동\s*#([\w-]{10,})\s*(?:→|->|to)?\s*#([\w-]{10,})\s*\]|이름 바꾸기\s*#([\w-]{10,})\s*\][ \t]*([^\n]{1,200})|휴지통\s*#([\w-]{10,})\s*\])[ \t]*$/gm;
+// 무엇이든: 구글 문서·슬라이드·시트의 batchUpdate 요청(JSON)을 그대로 보낸다
+const RAW = /^[ \t>*-]*\[구글 고치기\s*#([\w-]{10,})\s*\][ \t]*\n([\s\S]*?)\n[ \t]*\[끝\][ \t]*$/gm;
+// 공유와 영구 삭제: '바로 반영'이어도 항상 주인이 확인을 눌러야 한다
+const SHARE = /^[ \t>*-]*\[공유\s*#([\w-]{10,})\s+(링크|[^\s\]@]+@[^\s\]]+)\s*(보기|댓글|편집)?\s*\][ \t]*$/gm;
+const PURGE = /^[ \t>*-]*\[영구 삭제\s*#([\w-]{10,})\s*\][ \t]*$/gm;
+export const ALWAYS_ASK = ['share', 'purge'];
 export function readEdits(text) {
   const edits = [];
   text = text.replace(MAKE, (all, kind, head, body) => {
@@ -79,11 +73,30 @@ export function readEdits(text) {
     if (kind === '슬라이드') {
       const slides = slidesOf(body);
       if (!slides.length) return all;
-      edits.push({ op: 'slides', ...o, slides, rows: slides.map((x) => [x.title, x.lines.join(' · ')]), state: 'wait' });
+      edits.push({ op: 'slides', ...o, slides, rows: slides.map((x) => [x.title, slidePreview(x)]), state: 'wait' });
     } else {
       const lines = body.split('\n').filter((x) => x.trim());
       edits.push({ op: 'doc', ...o, body, rows: lines.slice(0, 8).map((x) => [x.slice(0, 120)]), more: Math.max(0, lines.length - 8), state: 'wait' });
     }
+    return '';
+  });
+  text = text.replace(RAW, (all, id, body) => {
+    if (edits.length >= 5 || body.length > 100000) return all;
+    let r;
+    try { r = JSON.parse(body.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')); } catch { return all; }
+    const requests = Array.isArray(r) ? r : r?.requests;
+    if (!Array.isArray(requests) || !requests.length || requests.length > 300 || requests.some((x) => !x || typeof x !== 'object')) return all;
+    edits.push({ op: 'raw', id, requests, rows: requests.slice(0, 12).map((x) => [Object.keys(x)[0], JSON.stringify(Object.values(x)[0]).slice(0, 80)]), state: 'wait' });
+    return '';
+  });
+  text = text.replace(SHARE, (all, id, who, role) => {
+    if (edits.length >= 5) return all;
+    edits.push({ op: 'share', id, who: who.slice(0, 200), role: role || '보기', rows: [], state: 'wait' });
+    return '';
+  });
+  text = text.replace(PURGE, (all, id) => {
+    if (edits.length >= 5) return all;
+    edits.push({ op: 'purge', id, rows: [], state: 'wait' });
     return '';
   });
   text = text.replace(FILEOP, (all, folderName, mvId, mvTo, rnId, rnName, trId) => {
@@ -188,6 +201,7 @@ export function createDrive(g) {
     async read(id) {
       const f = await drive(`/files/${encodeURIComponent(id)}?fields=id,name,mimeType,size,modifiedTime,webViewLink&supportsAllDrives=true`);
       const out = (text, ext = '') => ({ name: f.name + (ext && !f.name.endsWith(ext) ? ext : ''), text, link: f.webViewLink, kind: kindOf(f.mimeType) });
+      if (f.mimeType === 'application/vnd.google-apps.document') { const b = await drive(`/files/${encodeURIComponent(id)}/export?mimeType=text/plain`, true); return out(`구글 문서 아이디: ${id}\n\n${b.toString('utf8').replace(/^\uFEFF/, '')}`, '.txt'); }
       if (f.mimeType === FOLDER) {
         const r = await drive(`/files?${new URLSearchParams({ q: `'${esc(id)}' in parents and trashed=false`, fields: 'files(id,name,mimeType,modifiedTime)', pageSize: '100', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })}`);
         return { ...out(`[폴더: ${f.name}]\n${listText(r.files || []) || '(빈 폴더)'}`), folder: true };
@@ -200,6 +214,12 @@ export function createDrive(g) {
           parts.push(`[시트: ${t}]\n${(v.values || []).map((r) => r.map(csvCell).join(',')).join('\n')}`);
         }
         return out(`구글 시트 아이디: ${id}\n\n${parts.join('\n\n')}`, '.csv');
+      }
+      if (f.mimeType === 'application/vnd.google-apps.presentation') {
+        const textOf = (t) => (t?.textElements || []).map((x) => x.textRun?.content || '').join('').trim();
+        const p = await g.google(`${g.slides}/v1/presentations/${encodeURIComponent(id)}?fields=${encodeURIComponent('slides(objectId,pageElements(objectId,shape(shapeType,text),table(rows,columns,tableRows(tableCells(text)))))')}`);
+        const parts = (p.slides || []).map((sl, n) => `[${n + 1}장 #${sl.objectId}]\n` + (sl.pageElements || []).map((el) => (el.table ? `- 표 #${el.objectId} (${el.table.rows}×${el.table.columns}): ${el.table.tableRows.map((r) => r.tableCells.map((c) => textOf(c.text)).join(' | ')).join(' / ')}` : el.shape ? `- ${el.shape.shapeType === 'TEXT_BOX' ? '글상자' : '도형'} #${el.objectId}: ${textOf(el.shape.text).replace(/\n/g, ' ⏎ ')}` : `- 개체 #${el.objectId}`)).join('\n'));
+        return out(`구글 슬라이드 아이디: ${id} (개체 아이디로 [구글 고치기]에서 고칠 수 있다)\n\n${parts.join('\n\n')}`, '.txt');
       }
       if (/^application\/vnd\.google-apps\.(document|presentation)$/.test(f.mimeType)) {
         const b = await drive(`/files/${encodeURIComponent(id)}/export?mimeType=text/plain`, true);
@@ -218,22 +238,8 @@ export function createDrive(g) {
       };
       const meta = (id) => drive(`/files/${encodeURIComponent(id)}?fields=id,name,webViewLink&supportsAllDrives=true`);
       if (e.op === 'slides') {
-        const [head] = PALETTE[colorOf(e.color)];
         const made = await g.google(`${g.slides}/v1/presentations`, { method: 'POST', body: JSON.stringify({ title: e.title }) });
-        const reqs = (made.slides || []).map((x) => ({ deleteObject: { objectId: x.objectId } }));
-        e.slides.forEach((x, i) => {
-          const first = i === 0;
-          reqs.push({ createSlide: { objectId: `ezslide${i}`, insertionIndex: i, slideLayoutReference: { predefinedLayout: first ? 'TITLE' : 'TITLE_AND_BODY' },
-            placeholderIdMappings: [{ layoutPlaceholder: { type: first ? 'CENTERED_TITLE' : 'TITLE' }, objectId: `eztitle${i}` }, { layoutPlaceholder: { type: first ? 'SUBTITLE' : 'BODY' }, objectId: `ezbody${i}` }] } });
-          const title = x.title || (first ? e.title : '');
-          if (title) reqs.push({ insertText: { objectId: `eztitle${i}`, text: title } }, { updateTextStyle: { objectId: `eztitle${i}`, textRange: { type: 'ALL' }, style: { bold: true, foregroundColor: { opaqueColor: { rgbColor: first ? rgb('#ffffff') : rgb(head) } } }, fields: 'bold,foregroundColor' } });
-          if (x.lines.length) {
-            reqs.push({ insertText: { objectId: `ezbody${i}`, text: x.lines.join('\n') } });
-            if (first) reqs.push({ updateTextStyle: { objectId: `ezbody${i}`, textRange: { type: 'ALL' }, style: { foregroundColor: { opaqueColor: { rgbColor: rgb('#ffffff') } } }, fields: 'foregroundColor' } });
-            else reqs.push({ createParagraphBullets: { objectId: `ezbody${i}`, textRange: { type: 'ALL' }, bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE' } });
-          }
-          if (first) reqs.push({ updatePageProperties: { objectId: `ezslide${i}`, pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: rgb(head) } } } }, fields: 'pageBackgroundFill.solidFill.color' } });
-        });
+        const reqs = [...(made.slides || []).map((x) => ({ deleteObject: { objectId: x.objectId } })), ...slideRequests(e, PALETTE[colorOf(e.color)])];
         try { await g.google(`${g.slides}/v1/presentations/${encodeURIComponent(made.presentationId)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: reqs }) }); } catch (x) {
           // 빈 파일이 남지 않게 휴지통으로
           await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(made.presentationId)}?supportsAllDrives=true`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) }).catch(() => {});
@@ -252,6 +258,28 @@ export function createDrive(g) {
           made = await g.google(`${g.api}/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink&supportsAllDrives=true`, { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${b}` } });
         }
         return { id: made.id, link: made.webViewLink || (e.op === 'doc' ? `https://docs.google.com/document/d/${made.id}/edit` : `https://drive.google.com/drive/folders/${made.id}`) };
+      }
+      if (e.op === 'raw') {
+        const f = await meta(e.id);
+        const t = (await drive(`/files/${encodeURIComponent(e.id)}?fields=mimeType&supportsAllDrives=true`)).mimeType;
+        const url = t === 'application/vnd.google-apps.document' ? `${g.docs}/v1/documents/${encodeURIComponent(e.id)}:batchUpdate`
+          : t === 'application/vnd.google-apps.presentation' ? `${g.slides}/v1/presentations/${encodeURIComponent(e.id)}:batchUpdate`
+          : t === 'application/vnd.google-apps.spreadsheet' ? `${g.sheets}/v4/spreadsheets/${encodeURIComponent(e.id)}:batchUpdate` : '';
+        if (!url) throw new CalendarError(`${f.name}: 구글 문서·슬라이드·시트만 고칠 수 있어요.`);
+        await g.google(url, { method: 'POST', body: JSON.stringify({ requests: e.requests }) });
+        return { name: f.name, link: f.webViewLink };
+      }
+      if (e.op === 'share') {
+        const f = await meta(e.id);
+        const role = { 보기: 'reader', 댓글: 'commenter', 편집: 'writer' }[e.role] || 'reader';
+        const body = e.who === '링크' ? { type: 'anyone', role } : { type: 'user', role, emailAddress: e.who };
+        await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(e.id)}/permissions?supportsAllDrives=true&sendNotificationEmail=${e.who === '링크' ? 'false' : 'true'}`, { method: 'POST', body: JSON.stringify(body) });
+        return { name: f.name, link: f.webViewLink };
+      }
+      if (e.op === 'purge') {
+        const f = await meta(e.id);
+        await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(e.id)}?supportsAllDrives=true`, { method: 'DELETE' }, true);
+        return { name: f.name, link: '' };
       }
       if (e.op === 'move') { const name = await moveTo(e.id, e.folder); return { name, link: `https://drive.google.com/drive/folders/${e.folder}` }; }
       if (e.op === 'rename') { const old = (await meta(e.id)).name; const f = await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(e.id)}?fields=webViewLink&supportsAllDrives=true`, { method: 'PATCH', body: JSON.stringify({ name: e.title }) }); return { name: old, link: f.webViewLink }; }
