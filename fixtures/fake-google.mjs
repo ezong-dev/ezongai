@@ -27,12 +27,17 @@ export async function fakeGoogle() {
     }
     if (req.headers.authorization !== 'Bearer at') return send({}, 401);
     // 드라이브와 시트 (g.dfiles: 아이디 -> {name, mimeType, text 또는 sheets})
+    // 슬라이드, 문서 올리기, 파일 고치기
+    if (u.pathname === '/v1/presentations' && req.method === 'POST') { g.pres = { title: JSON.parse(body).title }; return send({ presentationId: 'pres1abcdefghij', slides: [{ objectId: 'p0' }] }); }
+    if (/^\/v1\/presentations\/[\w-]+:batchUpdate$/.test(u.pathname)) { g.pres.requests = JSON.parse(body).requests; return send({}); }
+    if (u.pathname === '/upload/drive/v3/files' && u.searchParams.get('uploadType') === 'multipart') { g.upload = { type: req.headers['content-type'], body: body.toString() }; return send({ id: 'doc1abcdefghij', webViewLink: 'https://docs.google.com/document/d/doc1abcdefghij/edit' }); }
+    if (req.method === 'PATCH' && /^\/drive\/v3\/files\/[\w-]+$/.test(u.pathname)) { g.patched = [...(g.patched || []), { id: u.pathname.split('/').at(-1), add: u.searchParams.get('addParents'), remove: u.searchParams.get('removeParents'), body: JSON.parse(body.toString() || '{}') }]; return send({ webViewLink: 'https://drive.google.com/x' }); }
     const df = /^\/drive\/v3\/files\/([\w-]+)(\/export)?$/.exec(u.pathname);
     if (df && g.dfiles) {
       const f = g.dfiles[df[1]];
       if (!f) return send({ error: { code: 404 } }, 404);
       if (df[2] || u.searchParams.get('alt') === 'media') { res.writeHead(200); return res.end(f.text); }
-      return send({ id: df[1], name: f.name, mimeType: f.mimeType, size: String((f.text || '').length), modifiedTime: '2026-12-01T00:00:00Z', webViewLink: 'https://docs.google.com/x/' + df[1] });
+      return send({ id: df[1], parents: ['root1'], name: f.name, mimeType: f.mimeType, size: String((f.text || '').length), modifiedTime: '2026-12-01T00:00:00Z', webViewLink: 'https://docs.google.com/x/' + df[1] });
     }
     if (u.pathname === '/drive/v3/files' && /fullText contains/.test(u.searchParams.get('q') || '')) {
       g.searched = u.searchParams.get('q');

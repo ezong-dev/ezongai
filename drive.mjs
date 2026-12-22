@@ -49,17 +49,57 @@ const PALETTE = {
 };
 const colorOf = (c) => { c = String(c || '').replace(/\s|색$/g, ''); return PALETTE[c] ? c : '파랑'; };
 export const SHEET_COLORS = Object.keys(PALETTE);
+// "제목 | 초록 | 폴더 #아이디" -> 제목, 색, 폴더
+function titleOpts(raw) {
+  const [t, ...opts] = raw.split('|').map((x) => x.trim());
+  let color = '파랑', folder = '';
+  for (const o of opts) { const f = /#([\w-]{10,})/.exec(o); if (f) folder = f[1]; else if (o) color = colorOf(o); }
+  return { title: t.replace(/^["'“]|["'”]$/g, '').slice(0, 100), color, folder };
+}
+// 슬라이드 본문: "# 제목" 줄이 새 장. 그 아래 줄들이 내용(글머리).
+function slidesOf(body) {
+  const out = [];
+  for (const line of body.split('\n')) {
+    const h1 = /^\s*#{1,3}\s+(.+)$/.exec(line);
+    if (h1) { out.push({ title: h1[1].trim().slice(0, 200), lines: [] }); continue; }
+    const t = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim();
+    if (!t) continue;
+    if (!out.length) out.push({ title: '', lines: [] });
+    out.at(-1).lines.push(t.slice(0, 500));
+  }
+  return out.slice(0, 40).map((x) => ({ ...x, lines: x.lines.slice(0, 15) }));
+}
+const MAKE = /^[ \t>*-]*\[(슬라이드|문서) 만들기\][ \t]*([^\n]{1,200})\n([\s\S]*?)\n[ \t]*\[끝\][ \t]*$/gm;
+const FILEOP = /^[ \t>*-]*\[(?:폴더 만들기\][ \t]*([^\n]{1,200})|파일 이동\s*#([\w-]{10,})\s*(?:→|->|to)?\s*#([\w-]{10,})\s*\]|이름 바꾸기\s*#([\w-]{10,})\s*\][ \t]*([^\n]{1,200})|휴지통\s*#([\w-]{10,})\s*\])[ \t]*$/gm;
 export function readEdits(text) {
   const edits = [];
+  text = text.replace(MAKE, (all, kind, head, body) => {
+    const o = titleOpts(head);
+    if (!o.title || edits.length >= 5 || body.length > 60000) return all;
+    if (kind === '슬라이드') {
+      const slides = slidesOf(body);
+      if (!slides.length) return all;
+      edits.push({ op: 'slides', ...o, slides, rows: slides.map((x) => [x.title, x.lines.join(' · ')]), state: 'wait' });
+    } else {
+      const lines = body.split('\n').filter((x) => x.trim());
+      edits.push({ op: 'doc', ...o, body, rows: lines.slice(0, 8).map((x) => [x.slice(0, 120)]), more: Math.max(0, lines.length - 8), state: 'wait' });
+    }
+    return '';
+  });
+  text = text.replace(FILEOP, (all, folderName, mvId, mvTo, rnId, rnName, trId) => {
+    if (edits.length >= 5) return all;
+    if (folderName) { const o = titleOpts(folderName); if (!o.title) return all; edits.push({ op: 'folder', title: o.title, folder: o.folder, rows: [], state: 'wait' }); }
+    else if (mvId) edits.push({ op: 'move', id: mvId, folder: mvTo, rows: [], state: 'wait' });
+    else if (rnId) edits.push({ op: 'rename', id: rnId, title: rnName.trim().slice(0, 200), rows: [], state: 'wait' });
+    else if (trId) edits.push({ op: 'trash', id: trId, rows: [], state: 'wait' });
+    return '';
+  });
   text = text.replace(CREATE, (all, title, body) => {
     const rows = csvRows(body);
-    title = title.trim().replace(/^["'“]|["'”]$/g, '');
-    if (!title || rows.length > 500 || rows.some((r) => r.length > 50) || edits.length >= 5) return all;
-    let color = '파랑';
-    const m = /^(.*?)\s*\|\s*([^|]+)$/.exec(title);
-    if (m) { title = m[1].trim(); color = colorOf(m[2]); }
-    if (!title) return all;
-    edits.push({ op: 'create', title, color, range: '시트1!A1', rows, state: 'wait' });
+    if (rows.length > 500 || rows.some((r) => r.length > 50) || edits.length >= 5) return all;
+    const o = titleOpts(title);
+    if (!o.title) return all;
+    edits.push({ op: 'create', ...o, range: '시트1!A1', rows, state: 'wait' });
     return '';
   });
   text = text.replace(STYLE, (all, id, sheet, color) => {
@@ -104,6 +144,34 @@ export function styleRequests(sheetId, rows, color, bandings = []) {
   return reqs;
 }
 
+const html = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const inline = (t) => html(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+export function mdToHtml(md) {
+  const out = [];
+  const lines = md.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    let m;
+    if ((m = /^(#{1,4})\s+(.+)$/.exec(l))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); continue; }
+    if (/^\s*\|.*\|\s*$/.test(l)) { // 표
+      const rows = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) { if (!/^\s*\|[\s:|-]+\|\s*$/.test(lines[i])) rows.push(lines[i].trim().slice(1, -1).split('|').map((c) => c.trim())); i++; }
+      i--;
+      out.push(`<table border="1" style="border-collapse:collapse">${rows.map((r, k) => `<tr>${r.map((c) => (k === 0 ? `<th style="background:#1f4e79;color:#fff;padding:4px">${inline(c)}</th>` : `<td style="padding:4px">${inline(c)}</td>`)).join('')}</tr>`).join('')}</table>`);
+      continue;
+    }
+    if ((m = /^\s*(?:[-*•])\s+(.+)$/.exec(l)) || (m = /^\s*\d+[.)]\s+(.+)$/.exec(l))) {
+      const ol = /^\s*\d/.test(l), items = [];
+      while (i < lines.length && (ol ? /^\s*\d+[.)]\s+/ : /^\s*[-*•]\s+/).test(lines[i])) { items.push(`<li>${inline(lines[i].replace(/^\s*(?:[-*•]|\d+[.)])\s+/, ''))}</li>`); i++; }
+      i--;
+      out.push(ol ? `<ol>${items.join('')}</ol>` : `<ul>${items.join('')}</ul>`);
+      continue;
+    }
+    out.push(l.trim() ? `<p>${inline(l)}</p>` : '');
+  }
+  return `<html><head><meta charset="utf-8"></head><body>${out.join('\n')}</body></html>`;
+}
+
 export function createDrive(g) {
   const drive = (p, raw) => g.google(`${g.api}/drive/v3${p}`, {}, raw);
   const sheets = (p, opt) => g.google(`${g.sheets}/v4/spreadsheets${p}`, opt);
@@ -143,11 +211,53 @@ export function createDrive(g) {
       try { return { ...out((await readDoc(f.name, data)).text), data }; } catch (e) { throw e instanceof DocError ? new CalendarError(`${f.name}: ${e.message}`) : e; }
     },
     async apply(e) {
+      const moveTo = async (id, folder) => {
+        const f = await drive(`/files/${encodeURIComponent(id)}?fields=parents,name&supportsAllDrives=true`);
+        await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(id)}?${new URLSearchParams({ addParents: folder, removeParents: (f.parents || []).join(','), supportsAllDrives: 'true' })}`, { method: 'PATCH', body: '{}' });
+        return f.name;
+      };
+      const meta = (id) => drive(`/files/${encodeURIComponent(id)}?fields=id,name,webViewLink&supportsAllDrives=true`);
+      if (e.op === 'slides') {
+        const [head] = PALETTE[colorOf(e.color)];
+        const made = await g.google(`${g.slides}/v1/presentations`, { method: 'POST', body: JSON.stringify({ title: e.title }) });
+        const reqs = (made.slides || []).map((x) => ({ deleteObject: { objectId: x.objectId } }));
+        e.slides.forEach((x, i) => {
+          const first = i === 0;
+          reqs.push({ createSlide: { objectId: `s${i}`, insertionIndex: i, slideLayoutReference: { predefinedLayout: first ? 'TITLE' : 'TITLE_AND_BODY' },
+            placeholderIdMappings: [{ layoutPlaceholder: { type: first ? 'CENTERED_TITLE' : 'TITLE' }, objectId: `t${i}` }, { layoutPlaceholder: { type: first ? 'SUBTITLE' : 'BODY' }, objectId: `b${i}` }] } });
+          const title = x.title || (first ? e.title : '');
+          if (title) reqs.push({ insertText: { objectId: `t${i}`, text: title } }, { updateTextStyle: { objectId: `t${i}`, style: { bold: true, foregroundColor: { opaqueColor: { rgbColor: first ? rgb('#ffffff') : rgb(head) } } }, fields: 'bold,foregroundColor' } });
+          if (x.lines.length) {
+            reqs.push({ insertText: { objectId: `b${i}`, text: x.lines.join('\n') } });
+            if (first) reqs.push({ updateTextStyle: { objectId: `b${i}`, style: { foregroundColor: { opaqueColor: { rgbColor: rgb('#ffffff') } } }, fields: 'foregroundColor' } });
+            else reqs.push({ createParagraphBullets: { objectId: `b${i}`, textRange: { type: 'ALL' }, bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE' } });
+          }
+          if (first) reqs.push({ updatePageProperties: { objectId: `s${i}`, pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: rgb(head) } } } }, fields: 'pageBackgroundFill.solidFill.color' } });
+        });
+        await g.google(`${g.slides}/v1/presentations/${encodeURIComponent(made.presentationId)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: reqs }) });
+        if (e.folder) await moveTo(made.presentationId, e.folder);
+        return { id: made.presentationId, link: `https://docs.google.com/presentation/d/${made.presentationId}/edit` };
+      }
+      if (e.op === 'doc' || e.op === 'folder') {
+        const b = 'ezongai' + Date.now();
+        const metaJson = JSON.stringify({ name: e.title, mimeType: e.op === 'doc' ? 'application/vnd.google-apps.document' : FOLDER, ...(e.folder && { parents: [e.folder] }) });
+        let made;
+        if (e.op === 'folder') made = await g.google(`${g.api}/drive/v3/files?fields=id,webViewLink&supportsAllDrives=true`, { method: 'POST', body: metaJson });
+        else {
+          const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metaJson}\r\n--${b}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${mdToHtml(e.body)}\r\n--${b}--`;
+          made = await g.google(`${g.api}/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink&supportsAllDrives=true`, { method: 'POST', body, headers: { 'Content-Type': `multipart/related; boundary=${b}` } });
+        }
+        return { id: made.id, link: made.webViewLink || (e.op === 'doc' ? `https://docs.google.com/document/d/${made.id}/edit` : `https://drive.google.com/drive/folders/${made.id}`) };
+      }
+      if (e.op === 'move') { const name = await moveTo(e.id, e.folder); return { name, link: `https://drive.google.com/drive/folders/${e.folder}` }; }
+      if (e.op === 'rename') { const old = (await meta(e.id)).name; const f = await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(e.id)}?fields=webViewLink&supportsAllDrives=true`, { method: 'PATCH', body: JSON.stringify({ name: e.title }) }); return { name: old, link: f.webViewLink }; }
+      if (e.op === 'trash') { const old = (await meta(e.id)).name; await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(e.id)}?supportsAllDrives=true`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) }); return { name: old, link: 'https://drive.google.com/drive/trash' }; }
       if (e.op === 'create') { // 새 구글 시트를 내 드라이브에 만들고 값을 넣는다
         const made = await sheets('', { method: 'POST', body: JSON.stringify({ properties: { title: e.title, locale: 'ko_KR', timeZone: 'Asia/Seoul' }, sheets: [{ properties: { title: '시트1' } }] }) });
         if (e.rows.length) await sheets(`/${encodeURIComponent(made.spreadsheetId)}/values/${encodeURIComponent("'시트1'!A1")}?valueInputOption=USER_ENTERED`, { method: 'PUT', body: JSON.stringify({ values: e.rows }) });
         const sheetId = made.sheets?.[0]?.properties?.sheetId ?? 0;
         await sheets(`/${encodeURIComponent(made.spreadsheetId)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: styleRequests(sheetId, e.rows, e.color) }) });
+        if (e.folder) await moveTo(made.spreadsheetId, e.folder);
         return { id: made.spreadsheetId, link: made.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${made.spreadsheetId}/edit` };
       }
       if (e.op === 'style') {

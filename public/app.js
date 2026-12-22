@@ -166,19 +166,42 @@ function render(m) {
 }
 // 첨부 파일. 드라이브에서 가져온 것은 드라이브에서 열고, 나머지는 내려받는다.
 const docsEl = (list) => h('div', { className: 'docs' }, ...list.map((d) => h('a', d.link ? { href: d.link, target: '_blank', rel: 'noopener noreferrer' } : { href: `/api/files/${d.id}`, download: d.name }, h('span', {}, d.name), h('small', {}, d.link ? '드라이브' : kb(d.size)))));
+// AI가 제안한 드라이브 작업 카드 문구
+const EDIT_DONE = {
+  create: { done: '새 시트를 만들었어요', no: '만들지 않았어요', busy: '시트를 만드는 중…' },
+  style: { done: '시트를 꾸몄어요', no: '꾸미지 않았어요', busy: '시트를 꾸미는 중…' },
+  slides: { done: '슬라이드를 만들었어요', no: '만들지 않았어요', busy: '슬라이드를 만드는 중…' },
+  doc: { done: '문서를 만들었어요', no: '만들지 않았어요', busy: '문서를 만드는 중…' },
+  folder: { done: '폴더를 만들었어요', no: '만들지 않았어요', busy: '폴더를 만드는 중…' },
+  move: { done: '옮겼어요', no: '옮기지 않았어요', busy: '옮기는 중…' },
+  rename: { done: '이름을 바꿨어요', no: '바꾸지 않았어요', busy: '바꾸는 중…' },
+  trash: { done: '휴지통으로 옮겼어요 (30일 안에 되살릴 수 있어요)', no: '지우지 않았어요', busy: '휴지통으로 옮기는 중…' },
+};
+const inFolder = (e) => (e.folder ? ' · 폴더 안에' : '');
+const editTitle = (e) => ({
+  style: `시트 꾸미기 · ${e.range || '첫 시트'}`, create: `새 구글 시트 만들기 · ${e.title}`, slides: `새 구글 슬라이드 만들기 · ${e.title}`, doc: `새 구글 문서 만들기 · ${e.title}`,
+  folder: `새 폴더 만들기 · ${e.title}`, move: '파일 옮기기', rename: `이름 바꾸기 → ${e.title}`, trash: '휴지통으로 옮기기', write: `시트 덮어쓰기 · ${e.range}부터`,
+}[e.op] || `시트 행 추가 · ${e.range}`);
+const editSub = (e) => {
+  if (e.op === 'style') return `머리 행 ${e.color}, 줄마다 번갈아 색, 필터, 열 너비 맞춤`;
+  if (e.op === 'slides') return `${e.slides.length}장 · ${e.color}${inFolder(e)}`;
+  if (e.op === 'doc') return `구글 문서${inFolder(e)}`;
+  if (e.op === 'folder') return `드라이브${e.folder ? ' 폴더 안' : ' 맨 바깥'}에 만들어요`;
+  if (e.op === 'move') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}… → 폴더 #${e.folder.slice(0, 8)}…`;
+  if (e.op === 'rename' || e.op === 'trash') return `${e.name ? e.name + ' · ' : ''}파일 #${e.id.slice(0, 8)}…`;
+  return `${e.rows.length}행 × ${Math.max(0, ...e.rows.map((r) => r.length))}열${e.color ? ` · ${e.color} 꾸미기` : ''}${inFolder(e)}`;
+};
 // AI가 제안한 시트 수정. 내가 확인을 눌러야 구글 시트에 들어간다.
 function editsEl(m) {
   const done = { done: '시트에 반영했어요', no: '반영하지 않았어요', busy: '시트에 반영하는 중…' };
-  const made = { done: '새 시트를 만들었어요', no: '만들지 않았어요', busy: '시트를 만드는 중…' };
-  const styled = { done: '시트를 꾸몄어요', no: '꾸미지 않았어요', busy: '시트를 꾸미는 중…' };
   return h('ul', { className: 'plans' }, ...m.meta.edits.map((e, i) => h('li', {},
-    h('b', {}, e.op === 'style' ? `시트 꾸미기 · ${e.range || '첫 시트'}` : e.op === 'create' ? `새 구글 시트 만들기 · ${e.title}` : e.op === 'write' ? `시트 덮어쓰기 · ${e.range}부터` : `시트 행 추가 · ${e.range}`), h('span', {}, e.op === 'style' ? `머리 행 ${e.color}, 줄마다 번갈아 색, 필터, 열 너비 맞춤` : `${e.rows.length}행 × ${Math.max(0, ...e.rows.map((r) => r.length))}열${e.color ? ` · ${e.color} 꾸미기` : ''}`),
-    h('div', { className: 'grid' }, h('table', {}, ...e.rows.slice(0, 6).map((r) => h('tr', {}, ...r.slice(0, 8).map((c) => h('td', {}, c)))))), e.rows.length > 6 ? h('small', {}, `… ${e.rows.length - 6}행 더`) : null,
+    h('b', {}, editTitle(e)), h('span', {}, editSub(e)),
+    !e.rows.length ? null : h('div', { className: 'grid' }, h('table', {}, ...e.rows.slice(0, e.op === 'slides' ? 12 : 6).map((r) => h('tr', {}, ...r.slice(0, 8).map((c) => h('td', {}, c)))))), e.more ? h('small', {}, `… ${e.more}줄 더`) : e.rows.length > (e.op === 'slides' ? 12 : 6) ? h('small', {}, `… ${e.rows.length - (e.op === 'slides' ? 12 : 6)}${e.op === 'slides' ? '장' : '행'} 더`) : null,
     e.error ? h('p', { className: 'err' }, e.error) : null,
     e.state === 'wait' ? h('div', { className: 'acts' },
       h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/edits/${i}`, { ok: false })) }, '취소'),
-      h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast(e.op === 'create' ? '새 구글 시트를 만들었어요.' : e.op === 'style' ? '시트를 꾸몄어요.' : '구글 시트에 반영했어요.'); }) }, '확인'))
-      : h('small', {}, (e.op === 'create' ? made : e.op === 'style' ? styled : done)[e.state] || '', e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, ' 시트 열기') : ''))));
+      h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast((EDIT_DONE[e.op] || done).done + '.'); }) }, '확인'))
+      : h('small', {}, (EDIT_DONE[e.op] || done)[e.state] || '', e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, { slides: ' 슬라이드 열기', doc: ' 문서 열기', folder: ' 폴더 열기', move: ' 폴더 열기', trash: ' 휴지통 열기', rename: ' 파일 열기' }[e.op] || ' 시트 열기') : ''))));
 }
 // AI가 제안한 일정. 내가 확인을 눌러야 구글 캘린더에 들어간다.
 const day = (x) => (x ? `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8))}${x.time ? ' ' + x.time : ''}` : '');
@@ -279,7 +302,7 @@ function paintState() {
     const more = h('button', { type: 'button', className: 'more', ariaLabel: `${r.name} 메뉴`, 'aria-haspopup': 'menu', onclick: (e) => { e.stopPropagation(); roomMenu(r, more); } }, dots());
     return h('li', { 'data-id': r.id }, b, more);
   }));
-  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.drive ? '캘린더·드라이브' : S.calendar.connected ? '캘린더만' : '꺼짐';
+  $('#calBtn small').textContent = S.calendar.error ? '끊김' : S.calendar.full ? '캘린더·드라이브' : S.calendar.drive ? '드라이브 권한 넓히기' : S.calendar.connected ? '캘린더만' : '꺼짐';
   $('#calBtn').classList.toggle('bad', !!S.calendar.error);
   if (calDlg.open) paintCal();
   paintPush();
@@ -782,7 +805,8 @@ function paintCal(force) {
   if (c.error) out.push(h('p', { className: 'bad' }, c.error));
   if (c.connected) {
     out.push(h('p', {}, '연결돼 있어요. 단톡방 AI 누구든 일정 이야기가 나오면 내 캘린더를 보고 답해요.'),
-      c.drive ? h('p', {}, '구글 드라이브도 연결돼 있어요. AI가 파일을 찾아 읽고, 구글 시트는 확인을 눌러야 고쳐요.')
+      c.full ? h('p', {}, '구글 드라이브도 연결돼 있어요. AI가 파일을 찾아 읽고, 시트·슬라이드·문서 만들기와 파일 정리는 확인을 눌러야 반영돼요.')
+      : c.drive ? h('div', { className: 'acts' }, h('p', { className: 'hint' }, '지금은 드라이브 읽기와 시트만 돼요. 슬라이드·문서 만들기, 폴더 정리까지 하려면 한 번 더 허용해 주세요.'), h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, allowDrive) }, '드라이브 전체 허용'))
         : h('div', { className: 'acts' }, h('p', { className: 'hint' }, 'AI가 구글 드라이브 파일을 찾아 읽고 시트를 고치게 하려면 한 번 허용해 주세요.'), h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, allowDrive) }, '드라이브 허용')),
       h('p', { className: 'hint' }, 'AI가 일정을 넣거나 고치자고 하면 메시지 아래에 확인 버튼이 생겨요. 내가 확인을 눌러야 캘린더에 들어가요. 삭제는 하지 않아요.'),
       h('div', { className: 'acts' }, calStop

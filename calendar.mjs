@@ -9,8 +9,12 @@ const AUTH = process.env.GOOGLE_AUTH_URL || 'https://oauth2.googleapis.com';
 const API = process.env.GOOGLE_API_URL || 'https://www.googleapis.com';
 const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 // 드라이브: 모든 파일 보기 + 구글 시트 고치기. 지우기·옮기기 권한은 받지 않는다.
-export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/spreadsheets'];
+// 드라이브 전체(만들기·이동·이름 바꾸기·휴지통)와 시트. 예전 연결(읽기 전용)도 읽기·시트는 그대로 된다.
+export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/spreadsheets'];
+const OLD_DRIVE = ['https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/spreadsheets'];
+const has = (got, list) => { const g = String(got || '').split(/\s+/); return list.every((x) => g.includes(x)); };
 const SHEETS = process.env.GOOGLE_SHEETS_URL || 'https://sheets.googleapis.com';
+const SLIDES = process.env.GOOGLE_SLIDES_URL || 'https://slides.googleapis.com';
 const TZ = 'Asia/Seoul';
 const DAY = 864e5;
 export class CalendarError extends Error {}
@@ -91,11 +95,11 @@ export function createCalendar({ dir, onChange }) {
   }
   // 구글 API 하나를 부른다. raw면 내용을 그대로 돌려준다.
   async function google(url, opt = {}, raw = false) {
-    const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + await token(), ...(opt.body && { 'Content-Type': 'application/json' }) }, signal: AbortSignal.timeout(60e3) });
+    const r = await fetch(url, { ...opt, headers: { Authorization: 'Bearer ' + await token(), ...(opt.body && { 'Content-Type': 'application/json' }), ...opt.headers }, signal: AbortSignal.timeout(60e3) });
     if (r.ok) return raw ? Buffer.from(await r.arrayBuffer()) : r.json();
     const e = await r.json().catch(() => ({}));
     const why = `${e.error?.errors?.[0]?.reason || e.error?.status || ''} ${JSON.stringify(e.error?.details || '')}`;
-    if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError('구글 클라우드에서 이 기능의 API가 아직 꺼져 있어요.');
+    if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError(`구글 클라우드에서 ${/slides/.test(url) ? 'Google Slides API' : /sheets/.test(url) ? 'Google Sheets API' : 'Google Drive API'}가 아직 꺼져 있어요.`);
     if (r.status === 403 && /insufficient|PERMISSION_DENIED|ACCESS_TOKEN_SCOPE/i.test(why)) throw new CalendarError('구글 드라이브 권한이 없어요. 왼쪽 아래 구글 연동 화면에서 드라이브 허용을 눌러 주세요.');
     if (r.status === 404) throw new CalendarError('그 파일을 찾지 못했어요. 지워졌거나 볼 권한이 없을 수 있어요.');
     throw new CalendarError(`구글에서 처리하지 못했어요. (${r.status} ${why.trim().slice(0, 80)})`);
@@ -113,8 +117,8 @@ export function createCalendar({ dir, onChange }) {
   const nextDay = (d) => new Date(+new Date(d + 'T00:00:00Z') + DAY).toISOString().slice(0, 10);
 
   return {
-    status: () => ({ connected: !!s.refresh, drive: !!s.refresh && DRIVE_SCOPES.every((x) => (s.scopes || '').includes(x)), ...(s.error && { error: s.error }) }),
-    google, api: API, sheets: SHEETS,
+    status: () => ({ connected: !!s.refresh, drive: !!s.refresh && (has(s.scopes, DRIVE_SCOPES) || has(s.scopes, OLD_DRIVE)), full: !!s.refresh && has(s.scopes, DRIVE_SCOPES), ...(s.error && { error: s.error }) }),
+    google, api: API, sheets: SHEETS, slides: SLIDES,
     // 1단계: 구글 승인 화면 주소를 만든다. back은 승인 뒤 돌아올 이 앱의 주소.
     begin({ id, secret, back, drive }) {
       // 드라이브 권한만 더할 때는 저장해 둔 열쇠를 그대로 쓴다.
@@ -138,7 +142,7 @@ export function createCalendar({ dir, onChange }) {
       if (!r.ok || !r.refresh_token) throw new CalendarError(r.error === 'invalid_client' ? '클라이언트 ID나 보안 비밀번호가 맞지 않아요.' : r.error === 'redirect_uri_mismatch' ? '구글 클라우드의 승인된 리디렉션 URI를 확인해 주세요.' : '구글 연결을 마치지 못했어요. 다시 해 주세요.');
       const got = String(r.scope || st.scope);
       if (!got.includes(SCOPE)) throw new CalendarError('캘린더 권한에 체크하지 않았어요. 다시 연결하고 체크해 주세요.');
-      if (st.scope.includes(DRIVE_SCOPES[0]) && !DRIVE_SCOPES.every((x) => got.includes(x))) throw new CalendarError('드라이브·시트 권한에 체크하지 않았어요. 다시 허용하고 모든 칸에 체크해 주세요.');
+      if (has(st.scope, DRIVE_SCOPES) && !has(got, DRIVE_SCOPES)) throw new CalendarError('드라이브·시트 권한에 체크하지 않았어요. 다시 허용하고 모든 칸에 체크해 주세요.');
       s = { id: st.id, secret: st.secret, refresh: r.refresh_token, scopes: got };
       save();
     },

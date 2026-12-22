@@ -28,7 +28,7 @@ const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().sp
 
 before(async () => {
   google = await fakeGoogle();
-  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, REPORT_WAIT_MS: '300,300', REPORT_TICK_MS: 100, FAKE_LOG: log, FAKE_MODE: mode } });
+  srv = spawn(process.execPath, ['--no-warnings', 'server.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, HOME: tmp, PORT: 4777, DATA_DIR: path.join(tmp, 'data'), APP_PASSWORD: 'test-password', AGY_PATH: path.join(root, 'fixtures/fake-agy.mjs'), CLAUDE_PATH: '/none', CODEX_PATH: path.join(root, 'fixtures/fake-codex.mjs'), GOOGLE_AUTH_URL: google.url, GOOGLE_API_URL: google.url, GOOGLE_SHEETS_URL: google.url, GOOGLE_SLIDES_URL: google.url, BACKUP_POLL_MS: 40, PUSH_TEST_URL: 'http://127.0.0.1:4791/', PUSH_WAIT_MS: 150, REPORT_WAIT_MS: '300,300', REPORT_TICK_MS: 100, FAKE_LOG: log, FAKE_MODE: mode } });
   await until(() => fetch(U + '/healthz').then((r) => r.ok, () => false));
 });
 after(() => { srv.kill(); google.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
@@ -471,12 +471,16 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   // 드라이브 허용: 저장된 열쇠로 다시 승인만 받는다
   const du = new URL((await call('POST', '/calendar/connect', { drive: true })).body.url);
   assert.equal(du.searchParams.get('client_id'), 'web-1.apps.googleusercontent.com');
-  assert.match(du.searchParams.get('scope'), /calendar\.events .*drive\.readonly .*spreadsheets/);
+  assert.match(du.searchParams.get('scope'), /calendar\.events https:\/\/www\.googleapis\.com\/auth\/drive https:\/\/www\.googleapis\.com\/auth\/spreadsheets$/);
   assert.match(await back(du, '&code=c2'), /드라이브·시트 권한에 체크하지 않았어요/); // 일부만 허용
   assert.equal((await st()).drive, false);
+  // 예전 연결(읽기 전용)은 읽기·시트만 되고, 넓히기를 권한다
+  google.grant = 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/spreadsheets';
+  assert.equal(await back(await start(), '&code=c4'), '/?calendar=ok');
+  assert.deepEqual([(await st()).drive, (await st()).full], [true, false]);
   google.grant = du.searchParams.get('scope');
   assert.equal(await back(await (async () => new URL((await call('POST', '/calendar/connect', { drive: true })).body.url))(), '&code=c3'), '/?calendar=ok');
-  assert.equal((await st()).drive, true);
+  assert.deepEqual([(await st()).drive, (await st()).full], [true, true]);
   google.dfiles = { sheet1abcdefghij: { name: '가계부', mimeType: 'application/vnd.google-apps.spreadsheet', sheets: { 매출: [['월', '금액'], ['1월', '1,200']] } } };
   // AI가 드라이브에서 찾고, 열어 보고, 시트 수정을 제안한다
   fs.writeFileSync(path.join(tmp, 'gpt-says'), '찾아볼게요.\n[드라이브 검색] 가계부');
@@ -533,6 +537,39 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   assert.deepEqual(st2.requests[0], { deleteBanding: { bandedRangeId: 55 } });
   assert.ok(st2.requests.slice(1).every((r) => JSON.stringify(r).includes('"sheetId":100')));
   assert.match((await drMsgs()).find((m) => m.id === sm.id).meta.edits[0].link, /#gid=100$/);
+  // 슬라이드·문서 만들기, 파일 정리 (모두 확인을 눌러야)
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '만들게요.\n[슬라이드 만들기] 백패킹 비교 | 초록 | 폴더 #fold1abcdefghij\n# 백패킹 비교\n6박7일 후보\n# 키르기스스탄\n- 7~8월\n- 직항 있음\n[끝]\n[문서 만들기] 준비물\n# 준비물\n- **텐트**\n| 물건 | 개수 |\n|---|---|\n| 버너 | 1 |\n[끝]');
+  const p0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 슬라이드랑 문서로 만들어줘' })).body;
+  const pm = await until(async () => (await drMsgs()).find((m) => m.id > p0.id && m.meta.edits));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.equal(pm.text, '만들게요.');
+  const [sl, dc] = pm.meta.edits;
+  assert.deepEqual([sl.op, sl.title, sl.color, sl.folder, sl.slides], ['slides', '백패킹 비교', '초록', 'fold1abcdefghij', [{ title: '백패킹 비교', lines: ['6박7일 후보'] }, { title: '키르기스스탄', lines: ['7~8월', '직항 있음'] }]]);
+  assert.equal(dc.op, 'doc');
+  assert.equal(google.pres, undefined);
+  google.dfiles.pres1abcdefghij = { name: '백패킹 비교', mimeType: 'application/vnd.google-apps.presentation', text: '' };
+  assert.equal((await call('POST', `/messages/${pm.id}/edits/0`, { ok: true })).code, 200);
+  assert.equal(google.pres.title, '백패킹 비교');
+  const kinds2 = google.pres.requests.map((r) => Object.keys(r)[0]);
+  assert.deepEqual(kinds2.slice(0, 2), ['deleteObject', 'createSlide']);
+  assert.ok(kinds2.includes('createParagraphBullets') && kinds2.includes('updatePageProperties'));
+  assert.deepEqual(google.pres.requests.filter((r) => r.insertText).map((r) => r.insertText.text), ['백패킹 비교', '6박7일 후보', '키르기스스탄', '7~8월\n직항 있음']);
+  assert.deepEqual(google.patched.at(-1), { id: 'pres1abcdefghij', add: 'fold1abcdefghij', remove: 'root1', body: {} });
+  assert.equal((await call('POST', `/messages/${pm.id}/edits/1`, { ok: true })).code, 200);
+  assert.match(google.upload.type, /^multipart\/related; boundary=/);
+  assert.match(google.upload.body, /"mimeType":"application\/vnd\.google-apps\.document"/);
+  assert.match(google.upload.body, /<h1>준비물<\/h1>[\s\S]*<li><b>텐트<\/b><\/li>[\s\S]*<th[^>]*>물건<\/th>[\s\S]*<td[^>]*>버너<\/td>/);
+  const links = (await drMsgs()).find((m) => m.id === pm.id).meta.edits.map((x) => x.link);
+  assert.deepEqual(links, ['https://docs.google.com/presentation/d/pres1abcdefghij/edit', 'https://docs.google.com/document/d/doc1abcdefghij/edit']);
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '정리할게요.\n[이름 바꾸기 #sheet1abcdefghij] 가계부 2026\n[파일 이동 #sheet1abcdefghij → #fold1abcdefghij]\n[휴지통 #sheet1abcdefghij]');
+  const o0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 정리해줘' })).body;
+  const om = await until(async () => (await drMsgs()).find((m) => m.id > o0.id && m.meta.edits));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.deepEqual(om.meta.edits.map((x) => x.op), ['rename', 'move', 'trash']);
+  const n0 = google.patched.length;
+  for (const i of [0, 1, 2]) assert.equal((await call('POST', `/messages/${om.id}/edits/${i}`, { ok: true })).code, 200);
+  assert.deepEqual(google.patched.slice(n0).map((x) => [x.body, x.add]), [[{ name: '가계부 2026' }, null], [{}, 'fold1abcdefghij'], [{ trashed: true }, null]]);
+  assert.equal((await drMsgs()).find((m) => m.id === om.id).meta.edits[2].name, '가계부');
   await call('DELETE', `/rooms/${dr}`);
   await call('DELETE', '/calendar');
   assert.equal((await st()).connected, false);
