@@ -570,6 +570,10 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   for (const i of [0, 1, 2]) assert.equal((await call('POST', `/messages/${om.id}/edits/${i}`, { ok: true })).code, 200);
   assert.deepEqual(google.patched.slice(n0).map((x) => [x.body, x.add]), [[{ name: '가계부 2026' }, null], [{}, 'fold1abcdefghij'], [{ trashed: true }, null]]);
   assert.equal((await drMsgs()).find((m) => m.id === om.id).meta.edits[2].name, '가계부');
+  // 다음 차례 AI는 만든 파일의 아이디를 안다 (지우고 새로 만들지 않고 고치도록)
+  await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 아까 슬라이드 제목만 바꿔줘' });
+  await until(() => /구글 슬라이드 '백패킹 비교' #pres1abcdefghij/.test(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).prompt));
+  assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).system, /지우고 새로 만들지 마라/);
   // '바로 반영'을 켜면 확인 없이 순서대로 반영된다
   assert.ok(google.pres.requests.filter((r) => r.createSlide || r.insertText || r.updateTextStyle).every((r) => (Object.values(r)[0].objectId || '').length >= 5)); // 구글은 아이디 5자 이상
   await call('POST', '/drive/auto', { on: true });
