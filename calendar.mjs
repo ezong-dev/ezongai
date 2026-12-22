@@ -102,7 +102,7 @@ export function createCalendar({ dir, onChange }) {
     if (/accessNotConfigured|SERVICE_DISABLED/.test(why)) throw new CalendarError(`구글 클라우드에서 ${/slides/.test(url) ? 'Google Slides API' : /sheets/.test(url) ? 'Google Sheets API' : 'Google Drive API'}가 아직 꺼져 있어요.`);
     if (r.status === 403 && /insufficient|PERMISSION_DENIED|ACCESS_TOKEN_SCOPE/i.test(why)) throw new CalendarError('구글 드라이브 권한이 없어요. 왼쪽 아래 구글 연동 화면에서 드라이브 허용을 눌러 주세요.');
     if (r.status === 404) throw new CalendarError('그 파일을 찾지 못했어요. 지워졌거나 볼 권한이 없을 수 있어요.');
-    throw new CalendarError(`구글에서 처리하지 못했어요. (${r.status} ${why.trim().slice(0, 80)})`);
+    throw new CalendarError(`구글에서 처리하지 못했어요. (${r.status} ${(e.error?.message || why).trim().slice(0, 200)})`);
   }
   async function call(p, opt = {}) {
     const r = await fetch(API + '/calendar/v3/calendars/primary' + p, { ...opt, headers: { Authorization: 'Bearer ' + await token(), ...(opt.body && { 'Content-Type': 'application/json' }) }, signal: AbortSignal.timeout(30e3) });

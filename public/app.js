@@ -201,7 +201,7 @@ function editsEl(m) {
     e.state === 'wait' ? h('div', { className: 'acts' },
       h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/edits/${i}`, { ok: false })) }, '취소'),
       h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast((EDIT_DONE[e.op] || done).done + '.'); }) }, '확인'))
-      : h('small', {}, (EDIT_DONE[e.op] || done)[e.state] || '', e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, { slides: ' 슬라이드 열기', doc: ' 문서 열기', folder: ' 폴더 열기', move: ' 폴더 열기', trash: ' 휴지통 열기', rename: ' 파일 열기' }[e.op] || ' 시트 열기') : ''))));
+      : h('small', {}, ((EDIT_DONE[e.op] || done)[e.state] || '') + (e.auto ? ' (바로 반영)' : ''), e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, { slides: ' 슬라이드 열기', doc: ' 문서 열기', folder: ' 폴더 열기', move: ' 폴더 열기', trash: ' 휴지통 열기', rename: ' 파일 열기' }[e.op] || ' 시트 열기') : ''))));
 }
 // AI가 제안한 일정. 내가 확인을 눌러야 구글 캘린더에 들어간다.
 const day = (x) => (x ? `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8))}${x.time ? ' ' + x.time : ''}` : '');
@@ -805,7 +805,9 @@ function paintCal(force) {
   if (c.error) out.push(h('p', { className: 'bad' }, c.error));
   if (c.connected) {
     out.push(h('p', {}, '연결돼 있어요. 단톡방 AI 누구든 일정 이야기가 나오면 내 캘린더를 보고 답해요.'),
-      c.full ? h('p', {}, '구글 드라이브도 연결돼 있어요. AI가 파일을 찾아 읽고, 시트·슬라이드·문서 만들기와 파일 정리는 확인을 눌러야 반영돼요.')
+      c.full ? h('div', {}, h('p', {}, '구글 드라이브도 연결돼 있어요. AI가 파일을 찾아 읽고, 시트·슬라이드·문서를 만들고 파일을 정리해요.'),
+        h('label', { className: 'ck' }, h('input', { type: 'checkbox', checked: !!S.autoDrive, onchange: (ev) => act(async () => { await api('POST', '/drive/auto', { on: ev.target.checked }); toast(ev.target.checked ? '이제 AI가 말한 드라이브 작업을 확인 없이 바로 반영해요.' : '이제 드라이브 작업은 확인을 눌러야 반영돼요.'); })() }), ' 확인 없이 바로 반영 (만들기·고치기·옮기기·휴지통)'),
+        h('p', { className: 'hint' }, S.autoDrive ? '켜져 있어요. 반영 결과는 카드와 기록에 남아요. 휴지통은 30일 안에 되살릴 수 있어요.' : '꺼져 있으면 카드에서 확인을 눌러야 반영돼요.'))
       : c.drive ? h('div', { className: 'acts' }, h('p', { className: 'hint' }, '지금은 드라이브 읽기와 시트만 돼요. 슬라이드·문서 만들기, 폴더 정리까지 하려면 한 번 더 허용해 주세요.'), h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, allowDrive) }, '드라이브 전체 허용'))
         : h('div', { className: 'acts' }, h('p', { className: 'hint' }, 'AI가 구글 드라이브 파일을 찾아 읽고 시트를 고치게 하려면 한 번 허용해 주세요.'), h('button', { type: 'button', className: 'primary', onclick: dlgGuard(calDlg, allowDrive) }, '드라이브 허용')),
       h('p', { className: 'hint' }, 'AI가 일정을 넣거나 고치자고 하면 메시지 아래에 확인 버튼이 생겨요. 내가 확인을 눌러야 캘린더에 들어가요. 삭제는 하지 않아요.'),

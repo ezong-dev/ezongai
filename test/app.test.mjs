@@ -570,6 +570,18 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   for (const i of [0, 1, 2]) assert.equal((await call('POST', `/messages/${om.id}/edits/${i}`, { ok: true })).code, 200);
   assert.deepEqual(google.patched.slice(n0).map((x) => [x.body, x.add]), [[{ name: '가계부 2026' }, null], [{}, 'fold1abcdefghij'], [{ trashed: true }, null]]);
   assert.equal((await drMsgs()).find((m) => m.id === om.id).meta.edits[2].name, '가계부');
+  // '바로 반영'을 켜면 확인 없이 순서대로 반영된다
+  assert.ok(google.pres.requests.filter((r) => r.createSlide || r.insertText || r.updateTextStyle).every((r) => (Object.values(r)[0].objectId || '').length >= 5)); // 구글은 아이디 5자 이상
+  await call('POST', '/drive/auto', { on: true });
+  assert.equal((await call('GET', '/state')).body.autoDrive, true);
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '바꿀게요.\n[휴지통 #sheet1abcdefghij]\n[이름 바꾸기 #sheet1abcdefghij] 새 가계부');
+  const a0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 바로 해' })).body;
+  const am = await until(async () => (await drMsgs()).find((m) => m.id > a0.id && m.meta.edits?.every((x) => x.state === 'done')));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.deepEqual(am.meta.edits.map((x) => [x.op, x.auto]), [['trash', true], ['rename', true]]);
+  assert.deepEqual(google.patched.slice(-2).map((x) => x.body), [{ trashed: true }, { name: '새 가계부' }]);
+  assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).system, /바로 반영/);
+  await call('POST', '/drive/auto', { on: false });
   await call('DELETE', `/rooms/${dr}`);
   await call('DELETE', '/calendar');
   assert.equal((await st()).connected, false);

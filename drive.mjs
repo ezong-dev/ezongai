@@ -223,18 +223,22 @@ export function createDrive(g) {
         const reqs = (made.slides || []).map((x) => ({ deleteObject: { objectId: x.objectId } }));
         e.slides.forEach((x, i) => {
           const first = i === 0;
-          reqs.push({ createSlide: { objectId: `s${i}`, insertionIndex: i, slideLayoutReference: { predefinedLayout: first ? 'TITLE' : 'TITLE_AND_BODY' },
-            placeholderIdMappings: [{ layoutPlaceholder: { type: first ? 'CENTERED_TITLE' : 'TITLE' }, objectId: `t${i}` }, { layoutPlaceholder: { type: first ? 'SUBTITLE' : 'BODY' }, objectId: `b${i}` }] } });
+          reqs.push({ createSlide: { objectId: `ezslide${i}`, insertionIndex: i, slideLayoutReference: { predefinedLayout: first ? 'TITLE' : 'TITLE_AND_BODY' },
+            placeholderIdMappings: [{ layoutPlaceholder: { type: first ? 'CENTERED_TITLE' : 'TITLE' }, objectId: `eztitle${i}` }, { layoutPlaceholder: { type: first ? 'SUBTITLE' : 'BODY' }, objectId: `ezbody${i}` }] } });
           const title = x.title || (first ? e.title : '');
-          if (title) reqs.push({ insertText: { objectId: `t${i}`, text: title } }, { updateTextStyle: { objectId: `t${i}`, style: { bold: true, foregroundColor: { opaqueColor: { rgbColor: first ? rgb('#ffffff') : rgb(head) } } }, fields: 'bold,foregroundColor' } });
+          if (title) reqs.push({ insertText: { objectId: `eztitle${i}`, text: title } }, { updateTextStyle: { objectId: `eztitle${i}`, textRange: { type: 'ALL' }, style: { bold: true, foregroundColor: { opaqueColor: { rgbColor: first ? rgb('#ffffff') : rgb(head) } } }, fields: 'bold,foregroundColor' } });
           if (x.lines.length) {
-            reqs.push({ insertText: { objectId: `b${i}`, text: x.lines.join('\n') } });
-            if (first) reqs.push({ updateTextStyle: { objectId: `b${i}`, style: { foregroundColor: { opaqueColor: { rgbColor: rgb('#ffffff') } } }, fields: 'foregroundColor' } });
-            else reqs.push({ createParagraphBullets: { objectId: `b${i}`, textRange: { type: 'ALL' }, bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE' } });
+            reqs.push({ insertText: { objectId: `ezbody${i}`, text: x.lines.join('\n') } });
+            if (first) reqs.push({ updateTextStyle: { objectId: `ezbody${i}`, textRange: { type: 'ALL' }, style: { foregroundColor: { opaqueColor: { rgbColor: rgb('#ffffff') } } }, fields: 'foregroundColor' } });
+            else reqs.push({ createParagraphBullets: { objectId: `ezbody${i}`, textRange: { type: 'ALL' }, bulletPreset: 'BULLET_DISC_CIRCLE_SQUARE' } });
           }
-          if (first) reqs.push({ updatePageProperties: { objectId: `s${i}`, pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: rgb(head) } } } }, fields: 'pageBackgroundFill.solidFill.color' } });
+          if (first) reqs.push({ updatePageProperties: { objectId: `ezslide${i}`, pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: rgb(head) } } } }, fields: 'pageBackgroundFill.solidFill.color' } });
         });
-        await g.google(`${g.slides}/v1/presentations/${encodeURIComponent(made.presentationId)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: reqs }) });
+        try { await g.google(`${g.slides}/v1/presentations/${encodeURIComponent(made.presentationId)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: reqs }) }); } catch (x) {
+          // 빈 파일이 남지 않게 휴지통으로
+          await g.google(`${g.api}/drive/v3/files/${encodeURIComponent(made.presentationId)}?supportsAllDrives=true`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) }).catch(() => {});
+          throw x;
+        }
         if (e.folder) await moveTo(made.presentationId, e.folder);
         return { id: made.presentationId, link: `https://docs.google.com/presentation/d/${made.presentationId}/edit` };
       }
