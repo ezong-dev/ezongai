@@ -360,7 +360,7 @@ test('이름 뒤에 "한테"가 붙으면 부탁할 상대일 뿐, 받는 사람
   const a = (await send('@제미나이 한테 물어봐서 알려줘', muse.id)).body;
   const w = await until(async () => (await after(a.id)).find((m) => m.author === 'muse'));
   assert.equal((await after(a.id)).length, 1);
-  assert.match(w.meta.request, /\(단톡방 안내\)[\s\S]*\[부탁 @이름\][\s\S]*부를 수 있는 AI: 제미나이, 챗GPT\./);
+  assert.match(w.meta.request, /\(단톡방 안내\)[\s\S]*\[부탁 @이름\][\s\S]*부를 수 있는 AI: 제미나이, 피클, 챗GPT\./);
   // 뮤즈가 부탁하면 제미나이가 답하고, 그 답이 다시 뮤즈에게 간다
   await call('POST', `/messages/${w.id}/answer`, { text: '알아볼게요.\n[부탁 @제미나이] 23일에 뭐 있는지 알려줘' });
   const g = await until(async () => (await after(w.id)).find((m) => m.author === 'gemini' && m.status === 'done'));
@@ -375,7 +375,7 @@ test('이름 뒤에 "한테"가 붙으면 부탁할 상대일 뿐, 받는 사람
   const d = (await send('비행 일정 궁금하면 @클로드 얘나 @제미나이 얘한테 물어봐', back.id)).body;
   const w2 = await until(async () => (await after(d.id)).find((m) => m.author === 'muse'));
   assert.equal((await after(d.id)).length, 1);
-  assert.match(w2.meta.request, /부를 수 있는 AI: 제미나이, 챗GPT\./);
+  assert.match(w2.meta.request, /부를 수 있는 AI: 제미나이, 피클, 챗GPT\./);
   await call('POST', `/messages/${w2.id}/answer`, { text: '알겠어요.' });
   // 조사 없이 부르면 그 AI가 직접 답한다
   const b = (await send('@제미나이를 불러서 확인해 줘')).body;
@@ -385,14 +385,15 @@ test('이름 뒤에 "한테"가 붙으면 부탁할 상대일 뿐, 받는 사람
 test('AI끼리 부탁: 챗GPT가 제미나이에게 물어 받은 답으로 마무리하고, 너무 길어지면 멈춘다', async () => {
   const says = path.join(tmp, 'gpt-says');
   fs.writeFileSync(says, '확인해 볼게요.\n[부탁 @제미나이] 23일 일정 알려줘');
-  const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot');
+  const after = async (id) => (await msgs()).filter((m) => m.id > id && m.kind === 'bot' && m.meta.via !== '결과 확인'); // 앞 시험의 결과 확인 요청은 빼고
   const a = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 다음 주 일정 정리해줘' })).body;
   await until(async () => (await after(a.id)).filter((m) => m.status === 'done').length === 3);
   const l = await after(a.id);
   assert.deepEqual(l.map((m) => [m.author, m.meta.via || '']), [['gpt', ''], ['gemini', '챗GPT의 부탁'], ['gpt', '제미나이의 답을 받아서']]);
   assert.equal(l[2].text, '마무리했어요');
   const log = fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse);
-  assert.match(log.at(-2).system, /부를 수 있는 AI: 제미나이\./); // 이름을 안 부른 비서에게는 부탁할 수 없다
+  assert.match(log.at(-2).system, /부를 수 있는 AI: 제미나이, 피클, 뮤즈\./); // 비서에게도 언제든 부탁할 수 있다
+  assert.match(log.at(-2).system, /주인에게 떠넘기지 말고[\s\S]*비서를 부를 수 없다고 말하지 마라/);
   assert.match(log.at(-1).prompt, /제미나이에게 부탁했고, 위 대화의 마지막에 그 답이 왔다/);
   fs.writeFileSync(path.join(tmp, 'gpt-always'), '');
   const b = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 계속 물어봐' })).body;
@@ -401,7 +402,9 @@ test('AI끼리 부탁: 챗GPT가 제미나이에게 물어 받은 답으로 마�
   fs.writeFileSync(says, '[부탁 @피클] 전화해 줘');
   fs.rmSync(path.join(tmp, 'gpt-always'));
   const c = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 예약해 줘' })).body;
-  await until(async () => (await msgs()).some((m) => m.id > c.id && m.text.includes('부탁을 피클에게 전하지 못했어요')));
+  // 이름을 안 불러도 AI가 비서에게 넘길 수 있다
+  const cp = await until(async () => (await after(c.id)).find((m) => m.author === 'pickle'));
+  assert.match(cp.meta.request, /^\[챗GPT의 부탁\] 전화해 줘/);
   // "#피클": AI가 피클에게 부탁할 수 있고, 정리한 내용이 같이 간다. 피클에게는 한 번만 간다.
   fs.writeFileSync(says, '정리했어요: 산림과 033-000-0000\n[부탁 @피클] 담당자에게 전화해 줘');
   const d = (await call('POST', '/rooms/main/messages', { text: '@챗GPT 네가 종합해서 #피클 시켜' })).body;
@@ -571,8 +574,9 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   assert.deepEqual(google.patched.slice(n0).map((x) => [x.body, x.add]), [[{ name: '가계부 2026' }, null], [{}, 'fold1abcdefghij'], [{ trashed: true }, null]]);
   assert.equal((await drMsgs()).find((m) => m.id === om.id).meta.edits[2].name, '가계부');
   // 다음 차례 AI는 만든 파일의 아이디를 안다 (지우고 새로 만들지 않고 고치도록)
-  await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 아까 슬라이드 제목만 바꿔줘' });
-  await until(() => /구글 슬라이드 '백패킹 비교' #pres1abcdefghij/.test(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).prompt));
+  const t0m = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 아까 슬라이드 제목만 바꿔줘' })).body;
+  await until(async () => (await drMsgs()).some((m) => m.id > t0m.id && m.author === 'gpt' && m.status === 'done'));
+  assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).prompt, /구글 슬라이드 '백패킹 비교' #pres1abcdefghij/);
   assert.match(fs.readFileSync(path.join(tmp, 'gpt-log'), 'utf8').trim().split('\n').map(JSON.parse).at(-1).system, /지우고 새로 만들지 마라/);
   // '바로 반영'을 켜면 확인 없이 순서대로 반영된다
   assert.ok(google.pres.requests.filter((r) => r.createSlide || r.insertText || r.updateTextStyle).every((r) => (Object.values(r)[0].objectId || '').length >= 5)); // 구글은 아이디 5자 이상

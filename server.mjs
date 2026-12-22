@@ -184,10 +184,10 @@ export function hashNames(text, bots) {
   const out = [];
   for (const m of text.matchAll(re)) { const id = names.find((n) => n[0] === m[1].toLowerCase())[1]; if (!out.includes(id)) out.push(id); }
   // "피클한테 부탁해봐", "피클 시켜", "피클에게 넘겨"처럼 일을 넘기라는 말도 같은 뜻으로 본다. 이름만 나온 말("피클 먹고 싶다")은 아니다.
-  const verb = '(?:다시\\s*|좀\\s*|바로\\s*|직접\\s*)*(?:부탁|시켜|시키|맡겨|맡기|넘겨|넘기|전달|전해|전화|연락|물어|요청)';
+  const verb = '(?:다시\\s*|좀\\s*|바로\\s*|직접\\s*|한번\\s*|한\\s*번\\s*)*(?:부탁|시켜|시키|맡겨|맡기|넘겨|넘기|전달|전해|전화|연락|물어|요청|불러|부르|호출|체크인|예약)';
   for (const [n, id] of names) {
     if (out.includes(id)) continue;
-    if (new RegExp(`(?<![A-Za-z0-9가-힣._@#])${esc(n)}(?:한테|에게|더러|께|보고|이|가|도)?\\s*${verb}`, 'i').test(text)) out.push(id);
+    if (new RegExp(`(?<![A-Za-z0-9가-힣._@#])${esc(n)}(?:한테|에게|더러|께|보고|이랑|랑|하고|을|를|은|는|이|가|도)?\\s*${verb}`, 'i').test(text)) out.push(id);
   }
   return out;
 }
@@ -257,7 +257,7 @@ function buildPrompt(bot, room, upToId, extra = []) {
     `너는 한 사람과 여러 AI가 함께 있는 개인 단톡방에 참여 중인 AI "${bot.name}"이다. 이 대화의 제목은 "${room.name}", 함께 있는 다른 AI는 ${others}이다.`,
     `다른 참가자의 말은 앞에 [이름]이 붙어 온다. 네 답변에는 이름표를 붙이지 말고, 다른 참가자인 척 대신 말하지 마라.`,
     `방금 너에게 온 요청(@${bot.name}, 또는 이름 없이 보낸 마지막 말)에 답해라. 한 메시지에 여러 AI가 불렸다면 네게 맡긴 부분만 하고, 앞선 AI의 답이 있으면 참고해라.`,
-    ...(helpers ? [`너는 전화, 예약, 주문을 직접 할 수 없다. 했다고 말하지 말고, 필요하면 ${helpers}을(를) 불러 시키라고 안내해라.`] : []),
+    ...(helpers ? [`너는 전화, 예약, 주문, 체크인을 직접 할 수 없다. 했다고 말하지 마라. 그런 일은 주인에게 떠넘기지 말고 답 끝에 "[부탁 ${helpers.split(', ')[0]}] 할 일과 필요한 정보"를 써서 비서(${helpers})에게 직접 넘겨라. 단톡방이 전해 준다.`] : []),
     ...extra,
     ...(jobDocs.length ? [`이 대화에 올라온 파일 전체가 파일로 주어졌다: ${jobDocs.map((d) => `${d.label}(전체 ${d.chars.toLocaleString()}자) → @@DOCS@@/${d.name}`).join(', ')}. 앞부분만 보고 짐작하지 말고, 파일 읽기 도구로 필요한 부분을 직접 읽어라. 분석이나 요약처럼 전체를 봐야 하는 요청이면 끝까지 나눠서 다 읽고 답해라. 다 읽지 못했다면 어디까지 읽었는지 밝혀라. 앞선 대화에서 누가 파일 일부만 받았다고 했더라도, 지금은 전체를 읽을 수 있다.`] : []),
     `메신저에서 읽기 좋게 요점부터 간결하게, 요청한 사람의 언어로 답해라.`,
@@ -456,14 +456,16 @@ const recentText = (room) => q("SELECT text, meta FROM messages WHERE room=? AND
 function helpersFor(self, room, root) {
   const said = root?.kind === 'user' ? parseMentions(root.text, getBots()) : { ids: [], refs: [] };
   const tagged = root?.kind === 'user' ? hashNames(root.text, getBots()) : [];
-  return room.bots.filter((i) => i !== self && getBots().some((b) => b.id === i) && (!provider(i)?.manual || said.ids.includes(i) || said.refs.includes(i) || tagged.includes(i)));
+  // 비서(피클·뮤즈)도 이 방에 있으면 언제든 부탁할 수 있다. 직접 답하는 건 이름을 불렀을 때만이지만, AI가 일을 넘기는 건 막지 않는다.
+  void said; void tagged;
+  return room.bots.filter((i) => i !== self && getBots().some((b) => b.id === i));
 }
 async function extraFor(bot, room, root, about) {
   const out = [];
   const can = helpersFor(bot.id, room, root);
   const next = root?.kind === 'user' ? hashNames(root.text, getBots()).filter((i) => i !== bot.id && room.bots.includes(i)) : [];
   if (next.length) out.push(`주인이 #${next.map(nameOfBot).join(', #')}(으)로 다음 차례를 정해 두었다. 네 답이 끝나면 단톡방이 네 답을 그대로 들고 ${next.map(nameOfBot).join(', ')}에게 넘긴다. 그쪽이 바로 일할 수 있게 필요한 내용(연락처, 확인할 것 등)을 정리해 두어라. 부를 수 없다고 말하지 말고, 그 상대에게는 [부탁] 줄을 쓰지 마라.`);
-  if (can.length) out.push(`다른 AI에게 물어봐야 하면 답 맨 끝에 한 줄로 "[부탁 @이름] 부탁할 내용"을 써라. 단톡방이 그 AI에게 전하고, 답이 오면 너를 다시 불러 마무리하게 한다. 꼭 필요할 때만, 한 번에 하나만. 부를 수 있는 AI: ${can.map(nameOfBot).join(', ')}.`);
+  if (can.length) out.push(`다른 AI에게 물어봐야 하면 답 맨 끝에 한 줄로 "[부탁 @이름] 부탁할 내용"을 써라. 단톡방이 그 AI에게 전하고, 답이 오면 너를 다시 불러 마무리하게 한다. 꼭 필요할 때만, 한 번에 하나만. 부를 수 있는 AI: ${can.map(nameOfBot).join(', ')}.${can.some((i) => provider(i)?.manual) ? ` 이 중 ${can.filter((i) => provider(i)?.manual).map(nameOfBot).join(', ')}은(는) 사람 일을 대신하는 비서다: 전화, 예약, 체크인, 문의처럼 밖에서 해야 하는 일이나 주인이 그 비서에게 맡기라고 할 때 부탁하라. 부탁할 때는 비서가 바로 일할 수 있게 필요한 정보(번호, 이름, 날짜, 확인할 것)를 한 줄에 담아라. 비서를 부를 수 없다고 말하지 마라.` : ''}`);
   if (calendar.status().connected) {
     out.push('주인의 구글 캘린더가 이 단톡방에 연결돼 있다. 일정을 새로 넣거나 고쳐야 하면 답 맨 끝에 한 줄에 하나씩 "[일정 추가] 제목 | YYYY-MM-DD HH:MM | YYYY-MM-DD HH:MM | 장소" 또는 "[일정 수정 #아이디] 제목 | 시작 | 끝 | 장소"를 써라. 종일 일정은 시간을 빼고, 모르는 칸은 비워 둔다. 주인이 확인을 눌러야 반영되니 반영했다고 말하지 마라. 일정 삭제는 할 수 없다.');
     if (calendar.status().drive) out.push(DRIVE_GUIDE + (autoDrive() ? '\n주인이 "바로 반영"을 켜 두었다: 위 줄들은 네 답이 끝나면 확인 없이 적힌 순서대로 바로 반영되고 결과가 카드에 뜬다. 지우고 다시 만들 때는 휴지통 줄을 만들기 줄보다 먼저 써라.' : '\n위 줄들은 주인이 카드에서 확인을 눌러야 반영된다. 반영했다고 말하지 마라.') + (calendar.status().full ? '' : '\n지금 연결은 예전 권한이라 읽기·시트만 된다. 슬라이드·문서·폴더·이동·이름 바꾸기·휴지통을 하려면 주인이 구글 연동 화면에서 "드라이브 전체 허용"을 한 번 눌러야 한다고 알려라. 그래도 줄은 써도 된다.'));
