@@ -501,18 +501,38 @@ test('구글 캘린더: 승인하고 돌아오면 연결되고, AI가 제안한 
   assert.deepEqual(google.sheetWrites, [{ range: '매출', append: true, how: 'USER_ENTERED', values: [['3월', '1,500']] }]);
   assert.equal((await call('POST', `/messages/${ed.id}/edits/0`, { ok: true })).code, 409);
   // 새 구글 시트 만들기: 확인을 눌러야 만들어진다
-  fs.writeFileSync(path.join(tmp, 'gpt-says'), '새로 만들게요.\n[시트 만들기] 2027 가계부\n월,금액\n1월,"1,000"\n[끝]');
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '새로 만들게요.\n[시트 만들기] 2027 가계부 | 초록\n월,금액\n1월,"1,000"\n[끝]');
   const c0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 내년 가계부 시트 새로 만들어줘' })).body;
   const mk = await until(async () => (await drMsgs()).find((m) => m.id > c0.id && m.meta.edits));
   fs.rmSync(path.join(tmp, 'gpt-says'));
   assert.equal(mk.text, '새로 만들게요.');
-  assert.deepEqual(mk.meta.edits.map((x) => [x.op, x.title, x.rows]), [['create', '2027 가계부', [['월', '금액'], ['1월', '1,000']]]]);
+  assert.deepEqual(mk.meta.edits.map((x) => [x.op, x.title, x.color, x.rows]), [['create', '2027 가계부', '초록', [['월', '금액'], ['1월', '1,000']]]]);
   assert.equal(google.created, undefined);
   assert.equal((await call('POST', `/messages/${mk.id}/edits/0`, { ok: true })).code, 200);
   assert.deepEqual(google.created.map((x) => x.title), ['2027 가계부']);
   const made = (await drMsgs()).find((m) => m.id === mk.id).meta.edits[0];
   assert.equal(made.link, `https://docs.google.com/spreadsheets/d/${google.created[0].id}/edit`);
   assert.deepEqual(google.sheetWrites.at(-1), { range: "'시트1'!A1", append: false, how: 'USER_ENTERED', values: [['월', '금액'], ['1월', '1,000']] });
+  // 만들 때 알아서 꾸민다: 머리 행 색·고정, 줄 색, 필터, 열 너비
+  const kinds = (r) => r.map((x) => Object.keys(x)[0]);
+  const sty = google.styled.at(-1);
+  assert.equal(sty.id, google.created[0].id);
+  for (const k of ['repeatCell', 'updateSheetProperties', 'addBanding', 'setBasicFilter', 'updateBorders', 'updateDimensionProperties']) assert.ok(kinds(sty.requests).includes(k), k);
+  assert.ok(sty.requests.every((r) => JSON.stringify(r).includes('"sheetId":7')));
+  assert.equal(sty.requests[1].repeatCell.cell.userEnteredFormat.backgroundColor.green.toFixed(2), (0x6b / 255).toFixed(2)); // 초록 머리
+  // 있는 시트 꾸미기: 확인을 눌러야, 원래 줄 색은 지우고 새로
+  fs.writeFileSync(path.join(tmp, 'gpt-says'), '꾸며 볼게요.\n[시트 꾸미기 #sheet1abcdefghij 매출 | 주황]');
+  const s0 = (await call('POST', `/rooms/${dr}/messages`, { text: '@챗GPT 가계부 좀 이쁘게 해줘' })).body;
+  const sm = await until(async () => (await drMsgs()).find((m) => m.id > s0.id && m.meta.edits));
+  fs.rmSync(path.join(tmp, 'gpt-says'));
+  assert.deepEqual(sm.meta.edits.map((x) => [x.op, x.id, x.range, x.color]), [['style', 'sheet1abcdefghij', '매출', '주황']]);
+  const before = google.styled.length;
+  assert.equal((await call('POST', `/messages/${sm.id}/edits/0`, { ok: true })).code, 200);
+  const st2 = google.styled.at(-1);
+  assert.equal(google.styled.length, before + 1);
+  assert.deepEqual(st2.requests[0], { deleteBanding: { bandedRangeId: 55 } });
+  assert.ok(st2.requests.slice(1).every((r) => JSON.stringify(r).includes('"sheetId":100')));
+  assert.match((await drMsgs()).find((m) => m.id === sm.id).meta.edits[0].link, /#gid=100$/);
   await call('DELETE', `/rooms/${dr}`);
   await call('DELETE', '/calendar');
   assert.equal((await st()).connected, false);

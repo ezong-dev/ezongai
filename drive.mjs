@@ -40,13 +40,31 @@ function csvRows(t) {
 }
 // 새 시트 만들기: [시트 만들기] 제목 \n CSV \n [끝]
 const CREATE = /^[ \t>*-]*\[시트 만들기\][ \t]*([^\n]{1,100})\n([\s\S]*?)\n[ \t]*\[끝\][ \t]*$/gm;
+// 있는 시트를 보기 좋게: [시트 꾸미기 #아이디 시트이름 | 파랑]
+const STYLE = /^[ \t>*-]*\[시트 꾸미기\s*#([\w-]{10,})\s*([^\]|\n]*?)\s*(?:\|\s*([^\]\n]*?))?\s*\][ \t]*$/gm;
+// 머리 행 색. 나머지 줄은 같은 계열의 옅은 색과 흰색을 번갈아 칠한다.
+const PALETTE = {
+  파랑: ['#1f4e79', '#eaf1fb'], 초록: ['#1e6b45', '#e8f4ec'], 주황: ['#b35400', '#fdf0e3'], 빨강: ['#9c2a2a', '#fbeaea'],
+  보라: ['#5b3a8c', '#f1ecf8'], 회색: ['#3c4043', '#f1f3f4'], 남색: ['#1a2a52', '#e9edf6'], 청록: ['#0f6466', '#e5f3f3'],
+};
+const colorOf = (c) => { c = String(c || '').replace(/\s|색$/g, ''); return PALETTE[c] ? c : '파랑'; };
+export const SHEET_COLORS = Object.keys(PALETTE);
 export function readEdits(text) {
   const edits = [];
   text = text.replace(CREATE, (all, title, body) => {
     const rows = csvRows(body);
     title = title.trim().replace(/^["'“]|["'”]$/g, '');
     if (!title || rows.length > 500 || rows.some((r) => r.length > 50) || edits.length >= 5) return all;
-    edits.push({ op: 'create', title, range: '시트1!A1', rows, state: 'wait' });
+    let color = '파랑';
+    const m = /^(.*?)\s*\|\s*([^|]+)$/.exec(title);
+    if (m) { title = m[1].trim(); color = colorOf(m[2]); }
+    if (!title) return all;
+    edits.push({ op: 'create', title, color, range: '시트1!A1', rows, state: 'wait' });
+    return '';
+  });
+  text = text.replace(STYLE, (all, id, sheet, color) => {
+    if (edits.length >= 5) return all;
+    edits.push({ op: 'style', id, range: sheet.trim(), color: colorOf(color), rows: [], state: 'wait' });
     return '';
   });
   const rest = text.replace(EDIT, (all, op, id, where, body) => {
@@ -58,6 +76,32 @@ export function readEdits(text) {
     return '';
   });
   return { text: rest.replace(/\n{3,}/g, '\n\n').trim(), edits };
+}
+
+const rgb = (hex) => ({ red: parseInt(hex.slice(1, 3), 16) / 255, green: parseInt(hex.slice(3, 5), 16) / 255, blue: parseInt(hex.slice(5, 7), 16) / 255 });
+const textWidth = (v) => [...String(v ?? '')].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e80 ? 14 : 7.5), 0);
+// 머리 행 색·굵게·고정, 줄마다 번갈아 색, 필터, 열 너비(내용에 맞춰, 너무 넓으면 줄바꿈)
+export function styleRequests(sheetId, rows, color, bandings = []) {
+  const [head, band] = PALETTE[colorOf(color)];
+  const nRows = Math.max(rows.length, 1), nCols = Math.max(1, ...rows.map((r) => r.length));
+  const all = { sheetId, startRowIndex: 0, endRowIndex: nRows, startColumnIndex: 0, endColumnIndex: nCols };
+  const reqs = bandings.map((b) => ({ deleteBanding: { bandedRangeId: b } }));
+  reqs.push(
+    { repeatCell: { range: all, cell: { userEnteredFormat: { verticalAlignment: 'MIDDLE', wrapStrategy: 'WRAP', textFormat: { fontSize: 10 } } }, fields: 'userEnteredFormat(verticalAlignment,wrapStrategy,textFormat.fontSize)' } },
+    { repeatCell: { range: { ...all, endRowIndex: 1 }, cell: { userEnteredFormat: { backgroundColor: rgb(head), horizontalAlignment: 'CENTER', textFormat: { bold: true, foregroundColor: rgb('#ffffff'), fontSize: 10 } } }, fields: 'userEnteredFormat(backgroundColor,horizontalAlignment,textFormat)' } },
+    { updateSheetProperties: { properties: { sheetId, gridProperties: { frozenRowCount: 1 } }, fields: 'gridProperties.frozenRowCount' } },
+    { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 34 }, fields: 'pixelSize' } },
+    { updateBorders: { range: all, top: { style: 'SOLID', color: rgb('#d0d4d9') }, bottom: { style: 'SOLID', color: rgb('#d0d4d9') }, left: { style: 'SOLID', color: rgb('#d0d4d9') }, right: { style: 'SOLID', color: rgb('#d0d4d9') }, innerHorizontal: { style: 'SOLID', color: rgb('#e3e6ea') }, innerVertical: { style: 'SOLID', color: rgb('#e3e6ea') } } },
+  );
+  if (nRows > 1) {
+    reqs.push({ addBanding: { bandedRange: { range: all, rowProperties: { headerColor: rgb(head), firstBandColor: rgb('#ffffff'), secondBandColor: rgb(band) } } } });
+    reqs.push({ setBasicFilter: { filter: { range: all } } });
+  }
+  for (let c = 0; c < nCols; c++) {
+    const w = Math.max(...rows.map((r, i) => textWidth(r[c]) + (i === 0 ? 24 : 16)));
+    reqs.push({ updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: c, endIndex: c + 1 }, properties: { pixelSize: Math.round(Math.min(320, Math.max(70, w))) }, fields: 'pixelSize' } });
+  }
+  return reqs;
 }
 
 export function createDrive(g) {
@@ -102,7 +146,19 @@ export function createDrive(g) {
       if (e.op === 'create') { // 새 구글 시트를 내 드라이브에 만들고 값을 넣는다
         const made = await sheets('', { method: 'POST', body: JSON.stringify({ properties: { title: e.title, locale: 'ko_KR', timeZone: 'Asia/Seoul' }, sheets: [{ properties: { title: '시트1' } }] }) });
         if (e.rows.length) await sheets(`/${encodeURIComponent(made.spreadsheetId)}/values/${encodeURIComponent("'시트1'!A1")}?valueInputOption=USER_ENTERED`, { method: 'PUT', body: JSON.stringify({ values: e.rows }) });
+        const sheetId = made.sheets?.[0]?.properties?.sheetId ?? 0;
+        await sheets(`/${encodeURIComponent(made.spreadsheetId)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: styleRequests(sheetId, e.rows, e.color) }) });
         return { id: made.spreadsheetId, link: made.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${made.spreadsheetId}/edit` };
+      }
+      if (e.op === 'style') {
+        const meta = await sheets(`/${encodeURIComponent(e.id)}?fields=sheets(properties(sheetId,title),bandedRanges(bandedRangeId))`);
+        const sh = (meta.sheets || []).find((x) => !e.range || x.properties.title === e.range) || (!e.range && meta.sheets?.[0]);
+        if (!sh) throw new CalendarError(`'${e.range}' 시트를 찾지 못했어요.`);
+        const v = await sheets(`/${encodeURIComponent(e.id)}/values/${encodeURIComponent(`'${sh.properties.title.replace(/'/g, "''")}'`)}?valueRenderOption=FORMATTED_VALUE`);
+        const rows = (v.values || []).slice(0, 2000);
+        if (!rows.length) throw new CalendarError('빈 시트라 꾸밀 게 없어요.');
+        await sheets(`/${encodeURIComponent(e.id)}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: styleRequests(sh.properties.sheetId, rows, e.color, (sh.bandedRanges || []).map((b) => b.bandedRangeId)) }) });
+        return { link: `https://docs.google.com/spreadsheets/d/${e.id}/edit#gid=${sh.properties.sheetId}` };
       }
       const body = JSON.stringify({ values: e.rows });
       const path = `/${encodeURIComponent(e.id)}/values/${encodeURIComponent(e.range)}`;

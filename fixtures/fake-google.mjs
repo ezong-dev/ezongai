@@ -44,13 +44,15 @@ export async function fakeGoogle() {
       g.dfiles ??= {};
       g.dfiles[id] = { name: b.properties.title, mimeType: 'application/vnd.google-apps.spreadsheet', sheets: { [b.sheets[0].properties.title]: [] } };
       g.created = [...(g.created || []), { id, title: b.properties.title }];
-      return send({ spreadsheetId: id, spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${id}/edit` });
+      return send({ spreadsheetId: id, spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${id}/edit`, sheets: [{ properties: { sheetId: 7, title: b.sheets[0].properties.title } }] });
     }
+    const bu = /^\/v4\/spreadsheets\/([\w-]+):batchUpdate$/.exec(u.pathname);
+    if (bu) { g.styled = [...(g.styled || []), { id: bu[1], requests: JSON.parse(body).requests }]; return send({}); }
     const sh = /^\/v4\/spreadsheets\/([\w-]+)(?:\/values\/([^/:]+)(:append)?)?$/.exec(u.pathname);
     if (sh) {
       const f = g.dfiles?.[sh[1]];
       if (!f) return send({ error: { code: 404 } }, 404);
-      if (!sh[2]) return send({ sheets: Object.keys(f.sheets).map((title) => ({ properties: { title } })) });
+      if (!sh[2]) return send({ sheets: Object.keys(f.sheets).map((title, i) => ({ properties: { title, sheetId: 100 + i }, bandedRanges: i === 0 ? [{ bandedRangeId: 55 }] : [] })) });
       if (req.method === 'GET') return send({ values: f.sheets[decodeURIComponent(sh[2]).replace(/^'|'$/g, '')] || [] });
       g.sheetWrites = [...(g.sheetWrites || []), { range: decodeURIComponent(sh[2]), append: !!sh[3], how: u.searchParams.get('valueInputOption'), values: JSON.parse(body).values }];
       return send({});
