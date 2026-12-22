@@ -38,8 +38,17 @@ function csvRows(t) {
   rows.push(row);
   return rows.filter((r) => r.some((x) => x !== ''));
 }
+// 새 시트 만들기: [시트 만들기] 제목 \n CSV \n [끝]
+const CREATE = /^[ \t>*-]*\[시트 만들기\][ \t]*([^\n]{1,100})\n([\s\S]*?)\n[ \t]*\[끝\][ \t]*$/gm;
 export function readEdits(text) {
   const edits = [];
+  text = text.replace(CREATE, (all, title, body) => {
+    const rows = csvRows(body);
+    title = title.trim().replace(/^["'“]|["'”]$/g, '');
+    if (!title || rows.length > 500 || rows.some((r) => r.length > 50) || edits.length >= 5) return all;
+    edits.push({ op: 'create', title, range: '시트1!A1', rows, state: 'wait' });
+    return '';
+  });
   const rest = text.replace(EDIT, (all, op, id, where, body) => {
     const rows = csvRows(body);
     where = where.trim();
@@ -90,6 +99,11 @@ export function createDrive(g) {
       try { return { ...out((await readDoc(f.name, data)).text), data }; } catch (e) { throw e instanceof DocError ? new CalendarError(`${f.name}: ${e.message}`) : e; }
     },
     async apply(e) {
+      if (e.op === 'create') { // 새 구글 시트를 내 드라이브에 만들고 값을 넣는다
+        const made = await sheets('', { method: 'POST', body: JSON.stringify({ properties: { title: e.title, locale: 'ko_KR', timeZone: 'Asia/Seoul' }, sheets: [{ properties: { title: '시트1' } }] }) });
+        if (e.rows.length) await sheets(`/${encodeURIComponent(made.spreadsheetId)}/values/${encodeURIComponent("'시트1'!A1")}?valueInputOption=USER_ENTERED`, { method: 'PUT', body: JSON.stringify({ values: e.rows }) });
+        return { id: made.spreadsheetId, link: made.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${made.spreadsheetId}/edit` };
+      }
       const body = JSON.stringify({ values: e.rows });
       const path = `/${encodeURIComponent(e.id)}/values/${encodeURIComponent(e.range)}`;
       if (e.op === 'write') await sheets(`${path}?valueInputOption=USER_ENTERED`, { method: 'PUT', body });

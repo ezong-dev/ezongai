@@ -38,6 +38,14 @@ export async function fakeGoogle() {
       g.searched = u.searchParams.get('q');
       return send({ files: Object.entries(g.dfiles || {}).map(([id, f]) => ({ id, name: f.name, mimeType: f.mimeType, modifiedTime: '2026-12-01T00:00:00Z' })) });
     }
+    if (u.pathname === '/v4/spreadsheets' && req.method === 'POST') {
+      const b = JSON.parse(body);
+      const id = 'made' + crypto.randomBytes(6).toString('hex');
+      g.dfiles ??= {};
+      g.dfiles[id] = { name: b.properties.title, mimeType: 'application/vnd.google-apps.spreadsheet', sheets: { [b.sheets[0].properties.title]: [] } };
+      g.created = [...(g.created || []), { id, title: b.properties.title }];
+      return send({ spreadsheetId: id, spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${id}/edit` });
+    }
     const sh = /^\/v4\/spreadsheets\/([\w-]+)(?:\/values\/([^/:]+)(:append)?)?$/.exec(u.pathname);
     if (sh) {
       const f = g.dfiles?.[sh[1]];

@@ -169,14 +169,15 @@ const docsEl = (list) => h('div', { className: 'docs' }, ...list.map((d) => h('a
 // AI가 제안한 시트 수정. 내가 확인을 눌러야 구글 시트에 들어간다.
 function editsEl(m) {
   const done = { done: '시트에 반영했어요', no: '반영하지 않았어요', busy: '시트에 반영하는 중…' };
+  const made = { done: '새 시트를 만들었어요', no: '만들지 않았어요', busy: '시트를 만드는 중…' };
   return h('ul', { className: 'plans' }, ...m.meta.edits.map((e, i) => h('li', {},
-    h('b', {}, e.op === 'write' ? `시트 덮어쓰기 · ${e.range}부터` : `시트 행 추가 · ${e.range}`), h('span', {}, `${e.rows.length}행 × ${Math.max(...e.rows.map((r) => r.length))}열`),
+    h('b', {}, e.op === 'create' ? `새 구글 시트 만들기 · ${e.title}` : e.op === 'write' ? `시트 덮어쓰기 · ${e.range}부터` : `시트 행 추가 · ${e.range}`), h('span', {}, `${e.rows.length}행 × ${Math.max(0, ...e.rows.map((r) => r.length))}열`),
     h('div', { className: 'grid' }, h('table', {}, ...e.rows.slice(0, 6).map((r) => h('tr', {}, ...r.slice(0, 8).map((c) => h('td', {}, c)))))), e.rows.length > 6 ? h('small', {}, `… ${e.rows.length - 6}행 더`) : null,
     e.error ? h('p', { className: 'err' }, e.error) : null,
     e.state === 'wait' ? h('div', { className: 'acts' },
       h('button', { className: 'text', onclick: guard(() => api('POST', `/messages/${m.id}/edits/${i}`, { ok: false })) }, '취소'),
-      h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast('구글 시트에 반영했어요.'); }) }, '확인'))
-      : h('small', {}, done[e.state] || '', e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, ' 시트 열기') : ''))));
+      h('button', { className: 'primary', onclick: guard(async () => { await api('POST', `/messages/${m.id}/edits/${i}`, { ok: true }); toast(e.op === 'create' ? '새 구글 시트를 만들었어요.' : '구글 시트에 반영했어요.'); }) }, '확인'))
+      : h('small', {}, (e.op === 'create' ? made : done)[e.state] || '', e.state === 'done' && e.link ? h('a', { href: e.link, target: '_blank', rel: 'noopener noreferrer' }, ' 시트 열기') : ''))));
 }
 // AI가 제안한 일정. 내가 확인을 눌러야 구글 캘린더에 들어간다.
 const day = (x) => (x ? `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8))}${x.time ? ' ' + x.time : ''}` : '');
